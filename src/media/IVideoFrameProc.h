@@ -7,6 +7,8 @@
 /// via a factory function (see VideoFrameProcFactory.h).
 #pragma once
 
+#include <sys/types.h>
+
 #include <string>
 #include <utility>
 #include <vector>

@@ -3,12 +3,12 @@ set -e
 # CPU-backend test build script — native x86_64 compilation with ONNX Runtime.
 # Uses a separate build directory (build_cpu/) to avoid conflicts with aarch64 builds.
 
-if [ -z $PROJECT_ROOT_PATH ]
+if [ -z "${PROJECT_ROOT_PATH:-}" ]
 then
     PROJECT_ROOT_PATH=$(cd `dirname $0`; pwd)/..
 fi
 
-BUILD_DIR=${PROJECT_ROOT_PATH}/build_cpu
+BUILD_DIR="${COSMO_BUILD_DIR:-${PROJECT_ROOT_PATH}/build_cpu}"
 BUILD_JOBS="${COSMO_BUILD_JOBS:-$(nproc)}"
 
 if [[ ! "${BUILD_JOBS}" =~ ^[1-9][0-9]*$ ]]; then
@@ -58,7 +58,7 @@ cmake   -DCMAKE_BUILD_TYPE=Release \
         -DCOSMO_MEDIA_USE_SOPHON_BACKEND=OFF \
         -DCOSMO_MEDIA_USE_CPU_BACKEND=ON \
         -DBUILD_TESTS=ON \
-        ..
+        "${PROJECT_ROOT_PATH}"
 
 
 

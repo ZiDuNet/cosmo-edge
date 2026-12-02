@@ -26,8 +26,10 @@ bool TaskAlarm::HandFace(CMsgOnEventsReq& msg, AlgDataPtr /*algData*/, DataAlarm
              alarmUnit.feature.feature.size(), alarmUnit.matchInfo.match_degree);
     msg.property.type                     = OnEventsPropertyType::Face;
     msg.property.recognition.matchDegree  = alarmUnit.matchInfo.match_degree;
+    msg.property.recognition.similarity   = alarmUnit.matchInfo.similarity;
     msg.property.recognition.matchName    = alarmUnit.matchInfo.name;
-    msg.property.recognition.matchId      = alarmUnit.matchInfo.group_id;
+    msg.property.recognition.matchId      = alarmUnit.matchInfo.match_id;
+    msg.property.recognition.groupId      = alarmUnit.matchInfo.group_id;
     msg.property.recognition.LibImage     = alarmUnit.matchInfo.base_image_url;
     msg.property.recognition.matchLibName = alarmUnit.matchInfo.group_name;
     msg.property.recognition.personId     = alarmUnit.matchInfo.person_id;

@@ -213,6 +213,17 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
             // 验证修改
             auto info = sut.GetModelInfo("test_model_001");
             REQUIRE(info.name == "NewTestName");
+            std::ifstream cfg_in(userModelDir + "/config.json");
+            REQUIRE(cfg_in.is_open());
+            const auto cfg = nlohmann::json::parse(cfg_in);
+            REQUIRE(cfg.at("description") == "New Desc");
+            REQUIRE(cfg.at("models").at(0).at("description") == "New Desc");
+            int total = 0;
+            std::vector<cosmo::Model::MsgModel> rows;
+            sut.QueryModels("", "test_model_001", 1, 10, total, rows);
+            REQUIRE(rows.size() == 1);
+            REQUIRE(rows[0].description == "New Desc");
+            REQUIRE(nlohmann::json(rows[0]).at("description") == "New Desc");
         }
 
         SECTION("GetModelConfig / SaveModelConfig 流程") {
@@ -255,8 +266,28 @@ TEST_CASE("ModelServiceImpl: 模型服务核心逻辑", "[model-service]") {
             REQUIRE(rows.size() == 1);
             REQUIRE(rows[0].modelCode == "test_model_001");
             REQUIRE(rows[0].modelName == "TestModel");
+            REQUIRE(rows[0].description.empty());
             REQUIRE(rows[0].isExportable);
             CHECK(nlohmann::json(rows[0]).at("modelType") == "yolov8_det");
+        }
+
+        SECTION("QueryModels reads description from models[0] and top-level fallback") {
+            std::ofstream(userModelDir + "/config.json")
+                << R"({"algorithm_code":"test_model_001","model_type":"yolov8_det",
+                       "models":[{"name":"测试模型","description":"模型级说明"}]})";
+            int total = 0;
+            std::vector<cosmo::Model::MsgModel> rows;
+            sut.QueryModels("", "test_model_001", 1, 10, total, rows);
+            REQUIRE(rows.size() == 1);
+            CHECK(rows[0].description == "模型级说明");
+
+            std::ofstream(userModelDir + "/config.json")
+                << R"({"algorithm_code":"test_model_001","model_type":"yolov8_det",
+                       "description":"顶层说明","models":[{"name":"测试模型","description":""}]})";
+            rows.clear();
+            sut.QueryModels("", "test_model_001", 1, 10, total, rows);
+            REQUIRE(rows.size() == 1);
+            CHECK(rows[0].description == "顶层说明");
         }
 
         SECTION("QueryModels supports configs without a model type") {

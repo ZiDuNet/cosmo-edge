@@ -342,6 +342,7 @@ void from_json(const nlohmann::json& j, MsgModel& v) {
     JSON_OPT(j, v, version);
     JSON_OPT(j, v, fileAddr);
     JSON_OPT(j, v, remark);
+    JSON_OPT(j, v, description);
     JSON_OPT(j, v, isDelete);
     JSON_OPT(j, v, algorithmNum);
     JSON_OPT(j, v, status);
@@ -351,6 +352,14 @@ void from_json(const nlohmann::json& j, MsgModel& v) {
     JSON_OPT(j, v, inputDim);
     JSON_OPT(j, v, outputCount);
     JSON_OPT(j, v, outputDim);
+    JSON_OPT(j, v, source);
+    JSON_OPT(j, v, providerId);
+    JSON_OPT(j, v, providerName);
+    JSON_OPT(j, v, remoteModel);
+    JSON_OPT(j, v, cloudStatus);
+    JSON_OPT(j, v, cloudLatencyMs);
+    JSON_OPT(j, v, hasApiKey);
+    JSON_OPT(j, v, enabled);
     JSON_OPT(j, v, isExportable);
 }
 
@@ -365,6 +374,7 @@ void to_json(nlohmann::json& j, const MsgModel& v) {
     j["version"]        = v.version;
     j["fileAddr"]       = v.fileAddr;
     j["remark"]         = v.remark;
+    j["description"]    = v.description;
     j["isDelete"]       = v.isDelete;
     j["algorithmNum"]   = v.algorithmNum;
     j["status"]         = v.status;
@@ -374,6 +384,21 @@ void to_json(nlohmann::json& j, const MsgModel& v) {
     j["inputDim"]       = v.inputDim;
     j["outputCount"]    = v.outputCount;
     j["outputDim"]      = v.outputDim;
+    j["source"]         = v.source;
+    if (!v.providerId.empty())
+        j["providerId"] = v.providerId;
+    if (!v.providerName.empty())
+        j["providerName"] = v.providerName;
+    if (!v.remoteModel.empty())
+        j["remoteModel"] = v.remoteModel;
+    if (!v.cloudStatus.empty())
+        j["cloudStatus"] = v.cloudStatus;
+    if (v.cloudLatencyMs > 0)
+        j["cloudLatencyMs"] = v.cloudLatencyMs;
+    if (v.source == "cloud") {
+        j["hasApiKey"] = v.hasApiKey;
+        j["enabled"]   = v.enabled;
+    }
     j["isExportable"]   = v.isExportable;
 }
 

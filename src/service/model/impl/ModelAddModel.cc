@@ -179,6 +179,22 @@ util::ErrorEnum ModelImportExporter::ValidateAddModelInputs(
     std::string& resolved_model_code, std::vector<std::string>& bmodel_paths, bool reservedCode) {
     namespace fs = std::filesystem;
 
+#ifdef COSMO_NN_USE_ONNX_BACKEND
+    // The x86 runtime reads ONNX bytes through ONNX Runtime / the OpenVINO ONNX
+    // frontend.  Other artifact kinds (.pt/.pth/.engine/.plan) and OpenVINO IR
+    // (.xml/.bin) cannot be executed by this build, so reject them here instead
+    // of silently storing them as model.onnx and failing at task start.
+    for (const auto& file : bmodel_files) {
+        std::string extension = fs::path(file.filePath).extension().string();
+        std::transform(extension.begin(), extension.end(), extension.begin(),
+                       [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
+        if (extension != ".onnx") {
+            LOG_WARN("[AddModel] x86 runtime only supports ONNX models, rejected: {}", file.filePath);
+            return util::ErrorEnum::InvalidParam;
+        }
+    }
+#endif
+
 #ifdef COSMO_NN_USE_RKNN_BACKEND
     static const std::vector<std::string> kSupportedRknnModelTypes = [] {
         // CV types share the RKNN tensor-contract path. Optional model families
@@ -597,6 +613,12 @@ util::ErrorEnum ModelImportExporter::AddAtomicModel(
 
     // 3. Read template file
     std::string template_path = (fs::path(template_dir) / (modelType + ".json")).string();
+    if (!fs::exists(template_path) && modelType == "dfine_det") {
+        // D-FINE's template keeps its historical name. Accept the UI's
+        // explicit model_type instead of failing with a confusing
+        // "template not found" after a successful upload.
+        template_path = (fs::path(template_dir) / "dfine.json").string();
+    }
     if (!fs::exists(template_path)) {
         LOG_WARN("[AddModel] Model type template not found: {}", template_path);
         return cleanup_and_return(util::ErrorEnum::FileNotExist);

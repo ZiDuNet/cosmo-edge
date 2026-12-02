@@ -69,6 +69,47 @@ Both files must be regular files, no larger than 4096 bytes, with one non-empty 
 restricted permissions; never place credentials in images, Compose files, or the repository. When both variables
 are absent, signed management-platform requests remain disabled. A partial setting, relative path, or invalid file is rejected.
 
+## Web Login Sessions
+
+The `mtk` returned by a successful login uses a 30-day sliding expiry by default. Active use
+refreshes it, and persisted sessions survive an engine restart. Sessions are stored in
+`<data root>/conf/authSessions.json` with mode `0600`. Changing a password or deleting a user
+revokes every session for that user immediately.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `COSMO_AUTH_TOKEN_TTL_SECONDS` | `2592000` (30 days) | Login-session lifetime; allowed range is 300 seconds to 365 days |
+
+## Guangtie Platform Access
+
+The Guangtie platform uses AK/SK signing, and its preview URLs carry minute-level short-lived tokens.
+Runtime settings are read from `<data root>/conf/GuangtieConfig.json` first, then overridden by the
+environment variables below. Never put real AK/SK values in the repository.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `COSMO_GUANGTIE_HOST` | `https://www.xianwang.center:8443` | Open API endpoint |
+| `COSMO_GUANGTIE_AK` | empty | App Key; Guangtie requests fail explicitly when unset |
+| `COSMO_GUANGTIE_SK` | empty | App Secret |
+| `COSMO_GUANGTIE_INNER_HOST` | `192.168.0.43:554` | Internal stream host returned by the platform |
+| `COSMO_GUANGTIE_PUBLIC_HOST` | `www.xianwang.center:554` | Public stream host used for replacement |
+| `COSMO_GUANGTIE_TIMEOUT_SECONDS` | `15` | Per-request platform timeout |
+| `COSMO_GUANGTIE_TOKEN_TTL_SECONDS` | `60` | Conservative local token lifetime; renews idle or failed channels when expired without interrupting active streams |
+| `COSMO_GUANGTIE_CACHE_TTL_SECONDS` | `300` | Region and camera catalog cache lifetime |
+| `COSMO_GUANGTIE_GUARD_INTERVAL_SECONDS` | `15` | Stream-failure sweep interval |
+| `COSMO_GUANGTIE_TLS_VERIFY` | `false` | Verify the certificate chain; off by default for the private chain |
+
+`GuangtieConfig.json` accepts the same camelCase keys (`host`, `appKey`, `appSecret`, `innerHost`,
+`publicHost`) plus `tlsVerify`. TLS verification is off by default because the deployment uses a
+private certificate chain; enable it when the chain is verifiable. A preview URL is re-signed when
+the stored URL is empty, the demuxer reports a concrete failure, or an idle channel's local token
+estimate has expired. A stream that is already reading or opened is never rotated because of the
+local TTL. Settings are read at engine startup; restart the engine after changing them.
+
+The default camera limit is 32. Before importing a Guangtie batch, raise `COSMO_CAMERA_MAX_COUNT`
+(up to 4096) when the device has capacity. Imports return a per-camera failure reason when the limit
+is reached.
+
 ## Sophon Build Settings
 
 Pass the chip after the Compose service as `--chip <model>`:
@@ -258,13 +299,46 @@ outputs. Contact states after forced termination, power loss, or hardware failur
 `scripts/run_start.sh` sets these defaults:
 
 ```bash
-COSMO_STREAM_PLAY_MODE=srs
+COSMO_STREAM_PLAY_MODE=srs-flv
 COSMO_STREAM_RTMP_BASE=rtmp://127.0.0.1:1936/live
 COSMO_STREAM_RTC_API_PORT=1985
 COSMO_STREAM_HTTP_PORT=18088
 ```
 
 macOS Preview overrides `COSMO_STREAM_PLAY_MODE=httpflv-srs` and continues to use `18088` for HTTP-FLV playback.
+
+### Preview diagnostics
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `COSMO_PREVIEW_DISABLE_OSD=1` | off | Skips algorithm overlay drawing while keeping resize/encode, to isolate OSD defects from encoder defects |
+| `COSMO_DUMP_RESIZE=1` | off | Writes the first two pre/post-resize I420 buffers to `/tmp/resize_<n>_{src,dst}.i420` |
+| `COSMO_PREVIEW_ALG_FPS` | `15` | Transcode frame-rate cap (1–30) for overlay previews; lower it on weaker devices |
+
+Preview first-frame budget is 15 seconds for both raw and algorithm previews, so a cold RTSP
+connection or local file is no longer aborted by the previous 5-second budget.
+
+## Inference Worker Scheduling
+
+A worker is a concurrency slot for a loaded model instance, not a camera thread. Ingress,
+demuxing, decoding and preview each have their own threads; only model inference consumes a
+worker. Models not referenced by any deployment are not preloaded.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `COSMO_INFERENCE_MAX_WORKERS` | auto (2–8) | Process-wide limit on resident model instances; 4–8 is typical on NVIDIA/AMD hosts |
+| `COSMO_INFERENCE_MAX_WORKERS_PER_MODEL` | `4` | Per-model instance limit so one model cannot consume the whole budget |
+| `COSMO_INFERENCE_QUEUE_TIMEOUT_MS` | `1500` | Wait budget when the process-wide limit is full; on timeout the request fails and the caller drops or retries the frame |
+
+The same values can be stored as `max_workers`, `max_workers_per_model` and `queue_timeout_ms` in
+`<data root>/config/inference_scheduler.json`, or read and updated online through
+`/gtw/cwai/System/InferenceScheduler`.
+
+For example, with 8 models and 2 workers only 2 model instances stay resident. Idle instances are
+evicted in LRU order to admit another model; an instance that is actively inferring is never
+evicted, and other models wait at most 1.5 seconds before the request is rejected. This bounds
+queueing and prevents OOM. To run all 8 models concurrently, raise the worker limit or reduce the
+per-model instance count and memory footprint.
 
 ## CMake Cache Settings
 

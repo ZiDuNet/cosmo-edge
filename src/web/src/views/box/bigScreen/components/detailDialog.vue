@@ -81,7 +81,16 @@
 
           <div class="info-item">
             <span class="info-item-title">
-              {{ t('event.similarity') }}{{ localeColon }}
+              {{ t('event.cosineSimilarity') }}{{ localeColon }}
+            </span>
+            <span class="info-item-content">
+              {{ formatSimilarity(workClothesRecognitionData.similarity) }}
+            </span>
+          </div>
+
+          <div class="info-item">
+            <span class="info-item-title">
+              {{ t('event.matchScore') }}{{ localeColon }}
             </span>
             <span class="info-item-content">
               {{ formatSimilarity(workClothesRecognitionData.matchDegree) }}
@@ -115,7 +124,16 @@
 
           <div class="info-item">
             <span class="info-item-title">
-              {{ t('event.similarity') }}{{ localeColon }}
+              {{ t('event.cosineSimilarity') }}{{ localeColon }}
+            </span>
+            <span class="info-item-content">
+              {{ formatSimilarity(machineMaterialData.similarity) }}
+            </span>
+          </div>
+
+          <div class="info-item">
+            <span class="info-item-title">
+              {{ t('event.matchScore') }}{{ localeColon }}
             </span>
             <span class="info-item-content">
               {{ formatSimilarity(machineMaterialData.matchDegree) }}

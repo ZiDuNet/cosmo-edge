@@ -35,6 +35,7 @@ util::ErrorEnum RtspDemuxStrategy::OpenInput(AVFormatContext*& fmt_ctx, const st
     av_dict_set(&options, "max_delay", max_delay.c_str(), 0);
     av_dict_set(&options, "rtsp_transport", "tcp", 0);
     av_dict_set(&options, "stimeout", stimeout.c_str(), 0);
+    av_dict_set(&options, "rw_timeout", stimeout.c_str(), 0);
     av_dict_set(&options, "fflags", "nobuffer", 0);
 
     const std::string normalized_url = util::NormalizeRtspUrl(filename);

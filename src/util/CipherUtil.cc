@@ -260,6 +260,18 @@ std::string GenerateSignature(const std::string& access_key, const std::string& 
     return digest;
 }
 
+std::string HmacSha256Base64(const std::string& message, const std::string& key) {
+    CryptoPP::HMAC<CryptoPP::SHA256> hmac(reinterpret_cast<const CryptoPP::byte*>(key.data()),
+                                          key.size());
+    std::string digest;
+    // NOLINT: CryptoPP pipeline takes ownership
+    CryptoPP::StringSource source(
+        message, true,
+        new CryptoPP::HashFilter(
+            hmac, new CryptoPP::Base64Encoder(new CryptoPP::StringSink(digest), false)));
+    return digest;
+}
+
 std::string DecAesEcbPadding(const std::string& dec_str, const std::string& key, const std::string& /*iv*/) {
     CryptoPP::ECB_Mode<CryptoPP::Rijndael>::Decryption decryption;
     decryption.SetKey(reinterpret_cast<const uint8_t*>(key.c_str()), key.size());

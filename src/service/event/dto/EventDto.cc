@@ -83,6 +83,31 @@ void from_json(const nlohmann::json& j, MsgPageSend& v) {
     JSON_OPT(j, v, resData);
 }
 
+void to_json(nlohmann::json& j, const MsgSetReviewRecv& v) {
+    to_json(j, static_cast<const MsgRecvHead&>(v));
+    j["eventId"]      = v.eventId;
+    j["reviewStatus"] = v.reviewStatus;
+    j["reviewNote"]   = v.reviewNote;
+    j["operatorName"] = v.operatorName;
+}
+
+void from_json(const nlohmann::json& j, MsgSetReviewRecv& v) {
+    from_json(j, static_cast<MsgRecvHead&>(v));
+    JSON_OPT(j, v, eventId);
+    JSON_OPT(j, v, reviewStatus);
+    JSON_OPT(j, v, reviewNote);
+    JSON_OPT(j, v, operatorName);
+}
+
+void to_json(nlohmann::json& j, const MsgSetReviewSend& v) {
+    to_json(j, static_cast<const MsgSendHead&>(v));
+    j["resData"] = {{"eventId", v.resData.id},
+                    {"reviewStatus", v.resData.reviewStatus},
+                    {"reviewNote", v.resData.reviewNote},
+                    {"reviewedBy", v.resData.reviewedBy},
+                    {"reviewedAt", v.resData.reviewedAt}};
+}
+
 void to_json(nlohmann::json& j, const MsgExportAlarmSend& v) {
     to_json(j, static_cast<const MsgSendHead&>(v));
     j["resData"] = v.resData;

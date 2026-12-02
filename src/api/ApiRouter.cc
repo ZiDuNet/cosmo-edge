@@ -11,6 +11,8 @@
 #include "service/algorithm/IAlgorithmQuery.h"
 #include "service/camera/ICameraChannelQuery.h"
 #include "service/camera/ICameraDeviceCrud.h"
+#include "service/camera/ICameraGroupService.h"
+#include "service/camera/ICameraRuntimeStatusService.h"
 #include "service/camera/ICameraTaskConfig.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/event/IAlarmRecordService.h"
@@ -70,7 +72,9 @@ ApiRouter::ApiRouter(MessageFromType from)
           service::ServiceRegistry::Instance().Get<service::ICameraDeviceCrud>(),
           service::ServiceRegistry::Instance().Get<service::ICameraChannelQuery>(),
           service::ServiceRegistry::Instance().Get<service::ICameraTaskConfig>(),
-          service::ServiceRegistry::Instance().Get<service::ITaskQuery>())),
+          service::ServiceRegistry::Instance().Get<service::ITaskQuery>(),
+          service::ServiceRegistry::Instance().Get<service::ICameraGroupService>(),
+          service::ServiceRegistry::Instance().Get<service::ICameraRuntimeStatusService>())),
       video_task_handler_(std::make_unique<MessageVideoTaskHandler>(
           service::ServiceRegistry::Instance().Get<service::ICameraTaskConfig>(),
           service::ServiceRegistry::Instance().Get<service::IAlgorithmQuery>(),

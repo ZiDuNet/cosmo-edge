@@ -28,13 +28,17 @@ struct AiDetectorChannel {
 };
 
 // Default per-instance fps budget when no per-algCode override is configured.
-inline constexpr float kDefaultInstanceFpsBudget = 36.0f;
+// Measured on the RTX 4000 development host: one YOLOv8n 640 detector sustains
+// roughly 55-70 fps at 8-10 bound channels. 50 fps leaves headroom for decode
+// and classifier contention while keeping the session count bounded.
+inline constexpr float kDefaultInstanceFpsBudget = 50.0f;
 
-// Hard cap used by fps-aware placement. Stress tests show 3 is a better global ceiling than 6.
-inline constexpr size_t kMaxReuseHardLimit = 3;
+// Hard cap used by fps-aware placement. The budget remains the primary gate;
+// this cap prevents one accidental high-fps model from exhausting GPU memory.
+inline constexpr size_t kMaxReuseHardLimit = 16;
 
 // Safe compatibility cap when the orchestration did not expose fps to placement.
-inline constexpr size_t kUnknownFpsReuseCount = 3;
+inline constexpr size_t kUnknownFpsReuseCount = 8;
 
 namespace ai_detector_fps {
 
@@ -47,9 +51,11 @@ namespace ai_detector_fps {
 
     using ReuseProfile = std::vector<ReuseRule>;
 
-    // Tested placement gradient: <=8fps reuse 3, <=12fps reuse 2, higher fps reuse 1.
+    // Placement gradient for the common 5 fps detection workload. Keep the
+    // channel count below the detector's measured per-instance capacity so
+    // per-channel output FPS is not diluted by a saturated shared queue.
     inline ReuseProfile DefaultReuseProfile() {
-        return {{8.0f, 3}, {12.0f, 2}, {100.0f, 1}};
+        return {{5.0f, 10}, {10.0f, 5}, {25.0f, 2}, {100.0f, 1}};
     }
 
     // RKNN CV graphs use a conservative default across Rockchip targets until

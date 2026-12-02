@@ -6,6 +6,7 @@
 #include <functional>
 #include <list>
 #include <memory>
+#include <mutex>
 #include <shared_mutex>
 #include <string>
 #include <vector>
@@ -20,6 +21,7 @@ extern "C" {
 #endif
 
 #include "flow/action/AlgActionBase.h"
+#include "flow/channel/MotionGate.h"
 #include "media/VideoDecoder.h"
 #include "util/AsyncQueue.h"
 #include "util/DurationStat.h"
@@ -72,6 +74,13 @@ public:
         return action_status_;
     }
 
+    /// Select the decoder backend used by this channel. "auto" preserves the
+    /// platform default and probes hardware backends on CPU builds.
+    void SetDecoderMode(const std::string& mode);
+    [[nodiscard]] std::string GetDecoderBackend() const;
+    void SetMotionGateConfig(const MotionGateConfig& config);
+    [[nodiscard]] MotionGateSnapshot GetMotionGateSnapshot() const;
+
     // Public interface for image capture.
     VideoFramePtr CaptureImage(int timeoutMs = 3000);
 
@@ -88,6 +97,8 @@ private:
     void HandFrame(AlgDataPtr demuxData);
     bool ValidateFrame(VideoPacketPtr& videoFrame, bool justNeedIFrame);
     void PrepareDecoder(VideoPacketPtr& videoFrame);
+    void ApplyDecoderModeChange();
+    void SetDecoderBackend(const std::string& backend);
     bool NeedsResize(VideoPacketPtr& videoFrame);
     AlgDataPtr ColorConvert(AlgDataPtr demuxData, VideoFramePtr inData,
                             media::NativeVideoBufferPtr nativeBuffer = nullptr);
@@ -104,6 +115,7 @@ private:
     ViewerDistributionPlan PrepareViewerDistribution();
     void DistributePreparedViewer(const ViewerDistributionPlan& plan, VideoFramePtr inData);
     bool NeedsHostFrame(int64_t streamIndex);
+    [[nodiscard]] bool ShouldBypassMotionGate() const;
 
 private:
     mutable std::mutex mtx_;
@@ -129,6 +141,11 @@ private:
 
     std::unique_ptr<media::VideoDecoder> decoder_;  // Deferred creation.
     int device_id_{0};                              // Device ID for deferred decoder construction.
+    mutable std::mutex decoder_state_mtx_;
+    std::string decoder_mode_{"auto"};
+    std::string decoder_backend_;
+    bool decoder_mode_dirty_{false};
+    MotionGate motion_gate_;
 
     util::ErrorEnum action_status_{util::ErrorEnum::Success};
     util::DurationStat duration_stat_;

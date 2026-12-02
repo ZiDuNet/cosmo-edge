@@ -18,7 +18,12 @@ void to_json(nlohmann::json& j, const MsgSwitchTaskRecv& v) {
 void from_json(const nlohmann::json& j, MsgSwitchTaskRecv& v) {
     from_json(j, static_cast<MsgRecvHead&>(v));
     from_json(j, static_cast<MsgChannelTask&>(v));
-    JSON_OPT_KEY(j, v, "switch", enable);
+    // Older clients and some scripts send "enable"; both names mean the same
+    // thing. Accept either instead of silently treating the request as 0.
+    if (j.contains("switch"))
+        JSON_OPT_KEY(j, v, "switch", enable);
+    else
+        JSON_OPT_KEY(j, v, "enable", enable);
 }
 
 void to_json(nlohmann::json& j, const MsgTaskSwitch& v) {
@@ -28,7 +33,10 @@ void to_json(nlohmann::json& j, const MsgTaskSwitch& v) {
 
 void from_json(const nlohmann::json& j, MsgTaskSwitch& v) {
     from_json(j, static_cast<MsgChannelTask&>(v));
-    JSON_OPT_KEY(j, v, "switch", enable);
+    if (j.contains("switch"))
+        JSON_OPT_KEY(j, v, "switch", enable);
+    else
+        JSON_OPT_KEY(j, v, "enable", enable);
 }
 
 void to_json(nlohmann::json& j, const MsgBatchSwitchTaskRecv& v) {

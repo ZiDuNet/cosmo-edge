@@ -7,9 +7,11 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <sstream>
 #include <unordered_map>
 
+#include "nn/core/inference_pipeline_metrics.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelPathMapping.h"
 #include "service/system/IConfigReadService.h"
@@ -164,7 +166,7 @@ AiDetector::AiDetector(ActionNode& action)
     max_reuse_count_     = LookupMaxReuseCount(alg_code_);
     instance_fps_budget_ = LookupInstanceFpsBudget(alg_code_);
     reuse_profile_       = LookupReuseProfile(alg_code_);
-    data_queue->SetMaxSize(48);
+    data_queue->SetMaxSize(8);
 
     LOG_INFO("{}[{} {}] Init MaxReuse:{} BatchCount:{} FpsBudget:{} ReuseProfile:{}", kTag, name_, uuid,
              max_reuse_count_, batch_count_, instance_fps_budget_, ReuseProfileToString(reuse_profile_));
@@ -287,11 +289,16 @@ void AiDetector::HandFrames(std::vector<AlgDataPtr> alg_datas) {
     std::vector<media::NativeVideoBufferPtr> native_buffers;
     std::vector<AlgDataPtr> activeAlgDatas;
     for (auto algData : alg_datas) {
-        if (algData && algData->chanDataDec.frame && algData->chanDataDec.frame->Active()) {
+        if (!algData) {
+            continue;
+        }
+        auto frame = algData->chanDataDec.inference_frame ? algData->chanDataDec.inference_frame
+                                                         : algData->chanDataDec.frame;
+        if (frame && frame->Active()) {
             // Different size instances can receive the same decoded frame wrapper.
             if (input_size_)
                 algData = AlgDataCopy(algData);
-            images.push_back(algData->chanDataDec.frame);
+            images.push_back(frame);
             native_buffers.push_back(algData->chanDataDec.native_buffer);
             activeAlgDatas.push_back(algData);
         }
@@ -311,7 +318,11 @@ void AiDetector::HandFrames(std::vector<AlgDataPtr> alg_datas) {
         confThres                      = active_confidence_;
         LOG_INFO("{}[{} {}] Confidence Active. confThres size:{}", kTag, name_, uuid, confThres.size());
     }
-    action_status = detector_->Detect(images, native_buffers, confThres, detRsts);
+    {
+        const uint64_t detect_started_ms = util::GetMilliseconds();
+        action_status = detector_->Detect(images, native_buffers, confThres, detRsts);
+        detect_busy_ms_.fetch_add(util::GetMilliseconds() - detect_started_ms);
+    }
     native_buffers.clear();
     if (util::ErrorEnum::Success != action_status) {
         LOG_ERRO("{}[{} {}] Detect Failed. Ret:{} images:{} confThres:{}", kTag, name_, uuid, action_status,
@@ -424,26 +435,86 @@ AlgDataPtr AiDetector::ConfidenceFilter(AlgDataPtr data_ptr, const std::string& 
 
 void AiDetector::run() {
     int index = 0;
+    const bool stats_enabled = [] {
+        const char* raw = std::getenv("COSMO_AI_DETECTOR_STATS");
+        return raw && std::string(raw) == "1";
+    }();
+    uint64_t stats_last_ms  = util::GetMilliseconds();
+    uint64_t stats_frames   = 0;
+    uint64_t stats_batches  = 0;
+    uint64_t stats_busy_ms  = 0;
+    uint64_t stats_detect_ms = 0;
+    auto pipeline_metrics_last = nn::GetInferencePipelineMetrics().Snapshot();
+    LOG_INFO("{}[{} {}] Detector stats logging {}", kTag, name_, uuid, stats_enabled ? "enabled" : "disabled");
     while (running) {
-        if ((data_queue->RestSize() >= batch_count_) || ((index >= 100) && (data_queue->RestSize() > 0))) {
-            size_t detnum     = data_queue->RestSize();
+        // Tap everything the upstream queues currently hold into per-channel
+        // slots, keeping only the newest frame per channel. Frames beyond that
+        // are already covered by the next round; retaining them would only add
+        // latency without raising throughput.
+        while (data_queue->RestSize() > 0) {
+            auto data          = data_queue->Pop();
+            AlgDataPtr algData = AlgDataCopy(data);
+            if (algData && !algData->channelId.empty()) {
+                fair_arrived_stats_[algData->channelId] += 1;
+                fair_pending_[algData->channelId] = std::move(algData);
+            }
+        }
+
+        bool have_data = false;
+        for (const auto& entry : fair_pending_) {
+            if (entry.second) {
+                have_data = true;
+                break;
+            }
+        }
+
+        if (have_data) {
             auto inputFpsCalc = input_fps_calc.FpsWithFrame();
             handle_frame_cnt  = inputFpsCalc.first;
             in_fps            = inputFpsCalc.second;
 
+            // Serve the channel that has waited longest.  A positional
+            // round-robin depended on all channels being present in the
+            // pending map at every turn; when the previously served channel
+            // had already been erased (its next frame had not arrived yet),
+            // the cursor skipped one more channel and that channel was
+            // starved (measured 2.1 vs 4.9 FPS inside one detector instance).
+            // Selecting by last-served sequence makes fairness independent of
+            // arrival phase and queue occupancy.
             std::vector<AlgDataPtr> alg_datas;
-            for (size_t i = 0; i < detnum && i < batch_count_; i++) {
-                auto data          = data_queue->Pop();
-                AlgDataPtr algData = AlgDataCopy(data);
-                if (algData) {
-                    alg_datas.push_back(algData);
+            for (size_t pick = 0; pick < batch_count_; ++pick) {
+                std::string best_channel;
+                uint64_t best_seq = UINT64_MAX;
+                for (const auto& entry : fair_pending_) {
+                    if (!entry.second)
+                        continue;
+                    const auto it = fair_last_seq_.find(entry.first);
+                    const uint64_t seq = (it == fair_last_seq_.end()) ? 0 : it->second;
+                    if (best_channel.empty() || seq < best_seq ||
+                        (seq == best_seq && entry.first < best_channel)) {
+                        best_channel = entry.first;
+                        best_seq     = seq;
+                    }
                 }
+                if (best_channel.empty())
+                    break;
+                auto it = fair_pending_.find(best_channel);
+                if (it == fair_pending_.end() || !it->second)
+                    continue;
+                alg_datas.push_back(std::move(it->second));
+                fair_pending_.erase(it);
+                fair_last_seq_[best_channel] = ++fair_serve_seq_;
+                fair_served_stats_[best_channel] += 1;
             }
             if (!alg_datas.empty()) {
                 if (service::ServiceRegistry::Instance().Get<service::IConfigReadService>().GetActionSwitch(
                         GetActionId())) {
                     duration_stat.BeginSample();
+                    const uint64_t batch_started_ms = util::GetMilliseconds();
                     HandFrames(alg_datas);
+                    stats_busy_ms += util::GetMilliseconds() - batch_started_ms;
+                    stats_frames += alg_datas.size();
+                    stats_batches += 1;
                     duration_stat.EndSample();
                 }
             }
@@ -451,6 +522,69 @@ void AiDetector::run() {
         } else {
             data_queue->WaitForData(10);
             index += 1;
+        }
+        if (stats_enabled) {
+            const uint64_t now_ms = util::GetMilliseconds();
+            if (now_ms - stats_last_ms >= 10000) {
+                const double seconds = (now_ms - stats_last_ms) / 1000.0;
+                stats_detect_ms = detect_busy_ms_.exchange(0);
+                const auto pipeline_metrics     = nn::GetInferencePipelineMetrics().Snapshot();
+                const auto stage_ms = [&](uint64_t now_ns, uint64_t last_ns, uint64_t frames) {
+                    if (frames == 0 || now_ns < last_ns)
+                        return 0.0;
+                    return static_cast<double>(now_ns - last_ns) / frames / 1e6;
+                };
+                const uint64_t stage_frames = pipeline_metrics.graph_forward_frames >=
+                                                      pipeline_metrics_last.graph_forward_frames
+                                                  ? pipeline_metrics.graph_forward_frames -
+                                                        pipeline_metrics_last.graph_forward_frames
+                                                  : 0;
+                const double blob_ms = stage_ms(pipeline_metrics.blob_convert_nanoseconds,
+                                                pipeline_metrics_last.blob_convert_nanoseconds, stage_frames);
+                const double graph_ms = stage_ms(pipeline_metrics.graph_forward_nanoseconds,
+                                                 pipeline_metrics_last.graph_forward_nanoseconds, stage_frames);
+                const double parse_ms = stage_ms(pipeline_metrics.result_parse_nanoseconds,
+                                                 pipeline_metrics_last.result_parse_nanoseconds, stage_frames);
+                const double post_ms  = stage_ms(pipeline_metrics.yolov8_postprocess_nanoseconds,
+                                                 pipeline_metrics_last.yolov8_postprocess_nanoseconds,
+                                                 stage_frames);
+                const double nms_ms   = stage_ms(pipeline_metrics.yolov8_nms_nanoseconds,
+                                                 pipeline_metrics_last.yolov8_nms_nanoseconds, stage_frames);
+                pipeline_metrics_last = pipeline_metrics;
+                LOG_INFO(
+                    "{}[{} {}] STATS chs:{} window:{:.1f}s frames:{} batches:{} avgBatch:{:.2f} "
+                    "outFps:{:.1f} busyMs:{:.1f} avgBatchMs:{:.2f} detectMs:{:.1f} otherMs:{:.1f} "
+                    "queue:{} inFps:{:.1f} stageMs[blob:{:.2f} graph:{:.2f} parse:{:.2f} "
+                    "yolopost:{:.2f} nms:{:.2f}]",
+                    kTag, name_, uuid, channel_list_.size(), seconds, stats_frames, stats_batches,
+                    stats_batches ? static_cast<double>(stats_frames) / stats_batches : 0.0,
+                    stats_frames / seconds, static_cast<double>(stats_busy_ms),
+                    stats_batches ? static_cast<double>(stats_busy_ms) / stats_batches : 0.0,
+                    static_cast<double>(stats_detect_ms),
+                    static_cast<double>(stats_busy_ms > stats_detect_ms ? stats_busy_ms - stats_detect_ms : 0),
+                    data_queue->RestSize(), in_fps, blob_ms, graph_ms, parse_ms, post_ms, nms_ms);
+                std::ostringstream fair_oss;
+                float served_min = 1e9f;
+                float served_max = 0.0f;
+                for (const auto& entry : fair_served_stats_) {
+                    const float ch_fps = static_cast<float>(entry.second / seconds);
+                    served_min        = std::min(served_min, ch_fps);
+                    served_max        = std::max(served_max, ch_fps);
+                    fair_oss << ' ' << entry.first << '=' << ch_fps;
+                }
+                if (!fair_served_stats_.empty()) {
+                    fair_oss << " arrived:";
+                    for (const auto& entry : fair_arrived_stats_) {
+                        fair_oss << ' ' << entry.first << '=' << static_cast<float>(entry.second / seconds);
+                    }
+                }
+                LOG_INFO("{}[{} {}] FAIR min:{:.2f} max:{:.2f}{}", kTag, name_, uuid, served_min, served_max,
+                         fair_oss.str());
+                fair_arrived_stats_.clear();
+                fair_served_stats_.clear();
+                stats_last_ms = now_ms;
+                stats_frames  = stats_batches = stats_busy_ms = 0;
+            }
         }
     }
     // Release model on thread exit to free VRAM (AiSdkInit will reload on next start)

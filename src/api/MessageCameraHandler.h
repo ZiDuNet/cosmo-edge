@@ -5,6 +5,7 @@
 #include <vector>
 
 #include "service/camera/dto/CameraDto.h"
+#include "service/camera/dto/CameraGroupDto.h"
 #include "service/gb28181/dto/Gb28181Dto.h"
 #include "service/onvif/dto/OnvifDto.h"
 #include "util/IRequestDispatcher.h"
@@ -13,6 +14,8 @@ namespace cosmo::service {
 class ICameraDeviceCrud;
 class ICameraChannelQuery;
 class ICameraTaskConfig;
+class ICameraGroupService;
+class ICameraRuntimeStatusService;
 class ITaskQuery;
 }  // namespace cosmo::service
 
@@ -21,7 +24,9 @@ namespace cosmo {
 class MessageCameraHandler {
 public:
     MessageCameraHandler(service::ICameraDeviceCrud& crud, service::ICameraChannelQuery& query,
-                         service::ICameraTaskConfig& task_cfg, service::ITaskQuery& task_query);
+                         service::ICameraTaskConfig& task_cfg, service::ITaskQuery& task_query,
+                         service::ICameraGroupService& group_svc,
+                         service::ICameraRuntimeStatusService& runtime_svc);
 
     camera::MsgAddSend Handle(camera::MsgAddRecv&& data, std::error_condition& errc);
     camera::MsgGb28181ManageSend Handle(camera::MsgGb28181ManageRecv&& data, std::error_condition& errc);
@@ -40,6 +45,25 @@ public:
     camera::MsgGetPictureSend Handle(camera::MsgGetPictureRecv&& data, std::error_condition& errc);
     camera::MsgQueryUsbCameraListSend Handle(camera::MsgQueryUsbCameraListRecv&& data,
                                              std::error_condition& errc);
+    camera::MsgGuangtieRegionsSend Handle(camera::MsgGuangtieRegionsRecv&& data,
+                                          std::error_condition& errc);
+    camera::MsgGuangtieCamerasSend Handle(camera::MsgGuangtieCamerasRecv&& data,
+                                          std::error_condition& errc);
+    camera::MsgGuangtieImportSend Handle(camera::MsgGuangtieImportRecv&& data,
+                                         std::error_condition& errc);
+
+    cameragroup::MsgListSend Handle(cameragroup::MsgListRecv&& data, std::error_condition& errc);
+    cameragroup::MsgAddSend Handle(cameragroup::MsgAddRecv&& data, std::error_condition& errc);
+    cameragroup::MsgUpdateSend Handle(cameragroup::MsgUpdateRecv&& data, std::error_condition& errc);
+    cameragroup::MsgDeleteSend Handle(cameragroup::MsgDeleteRecv&& data, std::error_condition& errc);
+    cameragroup::MsgAssignSend Handle(cameragroup::MsgAssignRecv&& data, std::error_condition& errc);
+    cameragroup::MsgSortSend Handle(cameragroup::MsgSortRecv&& data, std::error_condition& errc);
+
+    camera::MsgRuntimeStatusSend Handle(camera::MsgRuntimeStatusRecv&& data,
+                                        std::error_condition& errc);
+    camera::MsgRuntimeStatusPageSend Handle(camera::MsgRuntimeStatusPageRecv&& data,
+                                            std::error_condition& errc);
+    camera::MsgSelfCheckSend Handle(camera::MsgSelfCheckRecv&& data, std::error_condition& errc);
 
 private:
     // Phase 3: GetPicture helper methods (kept in Handler layer per design decision).
@@ -51,6 +75,8 @@ private:
     service::ICameraChannelQuery& query_;
     service::ICameraTaskConfig& task_cfg_;
     service::ITaskQuery& task_query_;
+    service::ICameraGroupService& group_svc_;
+    service::ICameraRuntimeStatusService& runtime_svc_;
 };
 
 }  // namespace cosmo

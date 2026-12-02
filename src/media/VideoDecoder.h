@@ -2,6 +2,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -12,11 +13,33 @@
 namespace cosmo {
 namespace media {
 
+    enum class VideoDecoderMode {
+        kAuto,
+        kSoftware,
+        kNvdec,
+        kVaapi,
+        kMpp,
+        kVpu,
+    };
+
+    VideoDecoderMode ParseVideoDecoderMode(const std::string& mode, bool* valid = nullptr);
+    const char* VideoDecoderModeName(VideoDecoderMode mode);
+    std::string NormalizeVideoDecoderMode(const std::string& mode, bool* valid = nullptr);
+
+    struct VideoDecoderBackendCapability {
+        std::string mode;
+        std::string backend;
+        bool available{false};
+        bool hardware{false};
+        std::string detail;
+    };
+
     struct VideoDecoderCapability {
         bool available{false};
         std::string backend;
         std::string implementation;
         std::string detail;
+        std::vector<VideoDecoderBackendCapability> backends;
     };
 
     /// One decoded output whose host pixels may be materialized later.
@@ -110,6 +133,10 @@ namespace media {
         /// an MPP-backed deferred output.
         virtual DecodedVideoFrame GetDecodedFrame();
 
+        /// Backend actually selected by the most recent successful Open().
+        /// Returns an empty string before a backend has been opened.
+        [[nodiscard]] std::string GetBackendName() const;
+
         size_t GetWidth() const;
 
         size_t GetHeight() const;
@@ -118,8 +145,13 @@ namespace media {
         /// @param name       Decoder index / channel ID
         /// @param mediaHandle  Device handle (used by Sophon, ignored by CPU)
         static std::unique_ptr<VideoDecoder> Create(size_t name, void* mediaHandle);
+        static std::unique_ptr<VideoDecoder> Create(size_t name, void* mediaHandle, VideoDecoderMode mode);
+        static std::unique_ptr<VideoDecoder> Create(size_t name, void* mediaHandle, const std::string& mode);
 
-        /// Reports the deterministic implementation selected for this codec.
+        /// Reports the auto-selected implementation and every selectable
+        /// decoder mode for this codec. Probes are cheap: they inspect FFmpeg
+        /// hardware configs and device nodes, but do not create a CUDA/VAAPI
+        /// device context.
         static VideoDecoderCapability Probe(VideoCodecType type);
 
     protected:
@@ -132,6 +164,12 @@ namespace media {
 
         size_t send_pkt_cnt_   = 0;
         size_t recv_frame_cnt_ = 0;
+
+        void SetBackendName(const std::string& backend);
+
+    private:
+        mutable std::mutex backend_name_mtx_;
+        std::string backend_name_;
     };
 
 }  // namespace media

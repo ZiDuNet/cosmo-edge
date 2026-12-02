@@ -79,6 +79,7 @@ run options:
   --only-channels <n>  Run only one exact channel-count step from the effective profile
   --ramp-batch-size <n>
   --ramp-batch-delay-sec <n>
+  --settle-sec <n>      Quiet period after each ramp before hold sampling, default 0
   --vlm-ready-timeout-sec <n> Wait for each new VLM route, default 180
   --preview <mode>      none (default) | raw | algorithm
   --preview-streams <n> Number of preview streams or all (default)
@@ -557,6 +558,7 @@ async function runBenchmark(args) {
       bindings: pkg.bindings,
       rampBatchSize: Number(args['ramp-batch-size'] ?? 1),
       rampBatchDelaySec: Number(args['ramp-batch-delay-sec'] ?? 15),
+      settleSec: Number(args['settle-sec'] ?? 0),
       signal,
     }, log);
     runner.setChannels(videoChannelIds);
@@ -679,7 +681,10 @@ async function runBenchmark(args) {
             throw error;
           }
         }
-        return quickFuse(await captureSample('ramp', step.channels));
+        // Ramp samples are diagnostic only. Freshly connected decoders and
+        // detector queues need a settle window before discard/FPS is meaningful.
+        await captureSample('ramp', step.channels);
+        return { stop: false, source: 'quick-fuse', gates: [] };
       },
       onStepStart: async (step, active, entries) => {
         currentChannels = active.length;

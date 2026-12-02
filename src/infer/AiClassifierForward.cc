@@ -17,6 +17,8 @@ util::ErrorEnum AiClassifierUnify::Classify(const VideoFramePtr& image_base, con
         return util::ErrorEnum::Success;
     }
 
+    std::lock_guard<std::mutex> run_lock(run_mtx_);
+
     auto image_base_blob = ConvertImageToBlob(image_base);
     auto image_blob      = ConvertImageToBlob(image);
 
@@ -72,6 +74,8 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         LOG_ERRO("{}", "Images Not Equal Base");
         return util::ErrorEnum::InvalidParam;
     }
+
+    std::lock_guard<std::mutex> run_lock(run_mtx_);
 
     std::vector<std::shared_ptr<cosmo::nn::Blob>> images_base_blobs{};
     auto ret = ConvertImagesToBlobs(images_base, images_base_blobs);

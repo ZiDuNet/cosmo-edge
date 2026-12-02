@@ -267,6 +267,12 @@ VideoTask::MsgApplyParamsBatchSend MessageVideoTaskHandler::Handle(VideoTask::Ms
         targetConfig.shieldedAreas.clear();
         std::error_condition ret = task_config_.QueryTaskArea(channelId, data.algorithmId, targetConfig.areas,
                                                               targetConfig.shieldedAreas);
+        // Batch application is also the provisioning path for a new channel.
+        // A channel without this algorithm has no task/area yet; create it with
+        // empty regions instead of treating "task not found" as a failed bind.
+        if (ret == util::ErrorEnum::TaskNotExist) {
+            ret = util::ErrorEnum::Success;
+        }
         if (util::ErrorEnum::Success == ret) {
             ret = task_config_.SaveOrUpdateTask(channelId, data.algorithmId, targetConfig, data.scheduleId);
         }

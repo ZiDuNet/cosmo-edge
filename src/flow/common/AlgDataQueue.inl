@@ -2,6 +2,25 @@
 
 namespace cosmo {
 
+namespace detail {
+    // Optional per-element channel key. Types without a channelId (or without
+    // operator->) fall back to an empty key, which keeps the original
+    // first-in-first-dropped behaviour for those payloads.
+    template <typename T, typename = void>
+    struct QueueChannelKey {
+        static std::string Get(const T&) {
+            return {};
+        }
+    };
+
+    template <typename T>
+    struct QueueChannelKey<T, std::void_t<decltype(std::declval<const T&>()->channelId)>> {
+        static std::string Get(const T& value) {
+            return value ? value->channelId : std::string{};
+        }
+    };
+}  // namespace detail
+
 template <typename DataType, typename QueueType>
 AlgDataQueue<DataType, QueueType>::AlgDataQueue(std::string name, size_t queMaxSize)
     : m_name(std::move(name)), m_maxSize(queMaxSize), m_isRunning(true) {
@@ -29,6 +48,32 @@ bool AlgDataQueue<DataType, QueueType>::Insert(T&& Data, bool force) {
         m_infps             = inputFps.second;
         m_timePointLastData = now;
         m_stats.RecordInsert(now);
+
+        // Saturated shared queue: keep the newest frame of every channel
+        // instead of dropping whoever happens to arrive last. A plain
+        // "drop the new frame" policy starves the channel whose decoder is
+        // phase-locked behind the others (observed: 2.3 fps vs 4.9 fps on
+        // channels sharing one detector instance).
+        if (m_queue.size() >= m_maxSize && !force) {
+            const std::string key = detail::QueueChannelKey<DataType>::Get(Data);
+            if (!key.empty()) {
+                QueueType rebuilt;
+                bool replaced = false;
+                while (!m_queue.empty()) {
+                    if (!replaced && detail::QueueChannelKey<DataType>::Get(m_queue.front()) == key) {
+                        replaced = true;
+                        m_queue.pop();
+                        continue;
+                    }
+                    rebuilt.push(std::move(m_queue.front()));
+                    m_queue.pop();
+                }
+                m_queue.swap(rebuilt);
+                if (replaced) {
+                    m_stats.RecordDiscard(now);
+                }
+            }
+        }
 
         for (; m_queue.size() >= m_maxSize;) {
             m_stats.RecordDiscard(now);

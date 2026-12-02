@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -7,6 +8,11 @@
 #include "util/dto/CosmoFwd.h"
 
 namespace cosmo::service::detail {
+
+struct NetworkTrafficTotals {
+    uint64_t rxBytes{0};
+    uint64_t txBytes{0};
+};
 
 // Static utility for querying hardware and OS-level system information.
 // Extracted from DeviceInfoServiceImpl to separate platform-specific
@@ -56,6 +62,9 @@ public:
 
     // Get all network interfaces with their MAC addresses.
     static std::vector<std::pair<std::string, std::string>> QueryAllMacs();
+
+    // Cumulative non-loopback byte counters from /proc/net/dev.
+    static NetworkTrafficTotals QueryNetworkTrafficTotals();
 
 private:
     // String parsing helpers (moved from HwInfoState).

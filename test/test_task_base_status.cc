@@ -310,4 +310,38 @@ TEST_CASE("TaskBase aggregation retains shared instances until the last task is 
     CHECK(infos.empty());
 }
 
+TEST_CASE("TaskBase rolls back initialized actions when a later action cannot be created",
+          "[TaskBase][lifecycle][rollback]") {
+    test::MockAppInfoService app_info;
+    test::ScopedServiceOverride<service::IAppInfoService> app_info_guard(app_info);
+    REQUIRE_CALL(app_info, GetNumber()).RETURN(0);
+    TaskBase task_base;
+    auto failed_algorithm = MakeStatusAlgorithm({BAFilter_Code});
+    ActionNode unsupported;
+    unsupported.actionId        = "unsupported-action";
+    unsupported.actionName      = "Unsupported action";
+    unsupported.flowActionId    = "unsupported-flow";
+    unsupported.preFlowActionId = "flow-" + std::string(BAFilter_Code);
+    failed_algorithm->workFlow.push_back(unsupported);
+
+    REQUIRE_FALSE(task_base.TaskCreate("rollback-channel", "Rollback channel", "rollback-task",
+                                       failed_algorithm));
+    CHECK_FALSE(task_base.GetChannelInst("rollback-channel"));
+    std::vector<AlgActionDataQueueStatus> statuses;
+    std::vector<ActionRuntimeInfo> infos;
+    task_base.QueueStatus(statuses);
+    task_base.ActionInfo(infos);
+    CHECK(statuses.empty());
+    CHECK(infos.empty());
+
+    auto retry_algorithm = MakeStatusAlgorithm({BAFilter_Code});
+    auto retried = task_base.TaskCreate("rollback-channel", "Rollback channel", "rollback-task",
+                                        retry_algorithm);
+    REQUIRE(retried);
+    REQUIRE(retried->actions.size() == 2);
+    CHECK(retried->actions.front().actionInst);
+    CHECK(retried->actions.front().action.actionId == BAFilter_Code);
+    REQUIRE(task_base.TaskDelete(retried));
+}
+
 }  // namespace cosmo

@@ -107,6 +107,12 @@ namespace {
             return 0;
         if (modelType == "yolo26_person_attributes")
             return detail::ModelConfigParser::ParsePersonAttributes(doc) ? 1 : 0;
+        // D-FINE exports labels/boxes/scores separately; none of the shapes
+        // carries a class count. Keep the template labels (or the labels the
+        // user edits later) instead of inventing 296 default categories from
+        // the [1, 300] top-k dimension.
+        if (modelType == "dfine_det" || modelType == "dfine")
+            return 0;
         if (!doc.contains("models") || !doc["models"].is_array() || doc["models"].empty())
             return 0;
 
@@ -520,6 +526,7 @@ void ModelImportExporter::UpdateTemplateConfig(nlohmann::json& templateDoc, cons
     templateDoc["algorithm_code"] = modelCode;
     templateDoc["version"]        = versionStr;
     templateDoc["chip_type"]      = cosmo::util::kEngineType;
+    templateDoc["description"]    = description;
 
     if (templateDoc.contains("models") && templateDoc["models"].is_array()) {
         auto& modelArray = templateDoc["models"];

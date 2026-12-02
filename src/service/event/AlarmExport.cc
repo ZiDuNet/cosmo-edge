@@ -55,11 +55,11 @@ std::ostream& WriteExportCsvHeader(std::ostream& os, ExportType type, bool is_en
         case ExportType::Recognize:
             if (is_en) {
                 os << "\"No.\",\"Event Type\",\"Face Capture\",\"Face Base Image\",\"Full Image\",\"Face "
-                      "Library\",\"Similarity\","
+                      "Library\",\"Cosine Similarity\",\"Match Score\","
                       "\"Name\",\"ID\",\"Channel Name\",\"Capture Time\",\"Status\"\n";
             } else {
                 os << "\"序号\",\"事件类型\",\"人脸抓拍照\",\"人脸底库照\",\"全景照\",\"所属脸库\","
-                      "\"相似度\","
+                      "\"余弦相似度\",\"比对分\","
                       "\"人员姓名\",\"人员编号\",\"通道名称\",\"抓拍时间\",\"状态\"\n";
             }
             break;
@@ -144,6 +144,12 @@ void WriteCsvRowRecognize(std::ostream& os, const MsgEventUnit& el, const std::s
     os << "\"" << index << "\t\",\"" << EscapeCsvText(alg_name) << "\t\",\"" << EscapeCsvText(detected)
        << "\t\",\"" << EscapeCsvText(lib_image) << "\t\",\"" << EscapeCsvText(full_pic) << "\t\",\""
        << EscapeCsvText(para.recognition.matchLibName) << "\t\",\"";
+
+    if (para.recognition.similarity != -1.0f) {
+        os << para.recognition.similarity;
+    }
+
+    os << "\t\",\"";
 
     if (para.recognition.matchDegree != -1.0f) {
         os << para.recognition.matchDegree;

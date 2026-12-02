@@ -561,3 +561,12 @@ test/video/demo.mp4
 
 # PR automation scratch
 _pr_meta.json
+
+# Local build/runtime artifacts (must never be pushed)
+/Cosmo-编译/
+/.runtime-backup-*/
+/.ffmpeg-hw-build/
+/3rd/cuda-libs/
+/3rd/_ort_gpu/
+/3rd/onnxruntime-gpu-*/
+/3rd/openvino/

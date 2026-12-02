@@ -3,19 +3,111 @@
 
 #include "flow/classify/AiClassifier.h"
 
+#include <algorithm>
+#include <cstdlib>
+
 #include "flow/common/AlgDataRecord.h"
 #include "flow/common/FlowTaskUtil.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/system/IConfigReadService.h"
+#include "util/GeometricPos.h"
 #include "util/Log.h"
+#include "util/TimeUtil.h"
 
 namespace cosmo {
+namespace {
+
+int64_t ClassifierCacheTtlMs() {
+    static const int64_t ttl_ms = [] {
+        constexpr int64_t kDefaultTtlMs = 500;
+        const char* raw                 = std::getenv("COSMO_CLASSIFIER_CACHE_MS");
+        if (raw == nullptr || *raw == '\0') {
+            return kDefaultTtlMs;
+        }
+        char* end       = nullptr;
+        const long long value = std::strtoll(raw, &end, 10);
+        if (end == raw || *end != '\0' || value < 0 || value > 10000) {
+            return kDefaultTtlMs;
+        }
+        return static_cast<int64_t>(value);
+    }();
+    return ttl_ms;
+}
+
+std::string ClassificationCacheKey(const AiDetectRstEl& target) {
+    if (!target.trackIdInfo.empty()) {
+        return target.trackIdInfo;
+    }
+    if (target.trackId >= 0) {
+        return "track:" + std::to_string(target.trackId);
+    }
+    return {};
+}
+
+}  // namespace
 
 AiClassifier::AiClassifier(const std::string& taskId, ActionNode& action)
     : AiClassifierBase(AlgActionType::AlgActionAiClassify, taskId, action, "AI-CLASSIFIER ",
                        "classify_" + action.atomicCode) {
     batch_count_ = 1;
     LOG_INFO("{}[{} {} {}] Init ", log_tag_, GetTaskId(), GetName(), uuid);
+}
+
+bool AiClassifier::TryApplyCachedClassification(AiDetectRstEl& target, int64_t now_ms) const {
+    const int64_t ttl_ms = ClassifierCacheTtlMs();
+    if (ttl_ms <= 0) {
+        return false;
+    }
+    const auto key = ClassificationCacheKey(target);
+    if (key.empty()) {
+        return false;
+    }
+    const auto it = classification_cache_.find(key);
+    if (it == classification_cache_.end()) {
+        return false;
+    }
+    const auto& cached = it->second;
+    if (now_ms - cached.timestamp_ms > ttl_ms) {
+        return false;
+    }
+    if (util::IntersectionUnionRatio(target.box, cached.box) < 0.5f) {
+        return false;
+    }
+    if (cached.classifyRst.empty() && cached.attrRst.empty() && cached.ocrRst.empty()) {
+        return false;
+    }
+
+    target.classifyRst = cached.classifyRst;
+    target.attrRst     = cached.attrRst;
+    target.ocrRst      = cached.ocrRst;
+    target.matchInfo   = cached.matchInfo;
+    return true;
+}
+
+void AiClassifier::StoreClassification(const AiDetectRstEl& target, int64_t now_ms) {
+    if (ClassifierCacheTtlMs() <= 0) {
+        return;
+    }
+    const auto key = ClassificationCacheKey(target);
+    if (key.empty()) {
+        return;
+    }
+    if (target.classifyRst.empty() && target.attrRst.empty() && target.ocrRst.empty()) {
+        classification_cache_.erase(key);
+        return;
+    }
+    classification_cache_[key] = ClassificationCacheEntry{target.box, now_ms, target.classifyRst,
+                                                          target.attrRst, target.ocrRst, target.matchInfo};
+    if (classification_cache_.size() > 512) {
+        const int64_t ttl_ms = ClassifierCacheTtlMs();
+        for (auto it = classification_cache_.begin(); it != classification_cache_.end();) {
+            if (now_ms - it->second.timestamp_ms > ttl_ms) {
+                it = classification_cache_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 }
 
 bool AiClassifier::CheckDataAvailable(AlgDataPtr algData) {
@@ -72,6 +164,7 @@ void AiClassifier::HandFramesEx(std::vector<AlgDataPtr> alg_datas) {
     std::vector<int> img_record;
     size_t image_num              = alg_datas.size();
     bool target_have_mult_related = false;
+    const int64_t classification_now_ms = util::GetMilliseconds();
     for (size_t i = 0; i < image_num; i++) {
         auto alg_data               = alg_datas[i];
         AlgDataPtr alg_out_data     = AlgDataCopy(alg_data);
@@ -138,6 +231,11 @@ void AiClassifier::HandFramesEx(std::vector<AlgDataPtr> alg_datas) {
                 classify_result->targets.push_back(targets[j]);
                 continue;
             }
+            if (!targets[j].bForceClassify &&
+                TryApplyCachedClassification(targets[j], classification_now_ms)) {
+                classify_result->targets.push_back(targets[j]);
+                continue;
+            }
             io_puts_el.push_back(targets[j]);
         }
 
@@ -157,6 +255,7 @@ void AiClassifier::HandFramesEx(std::vector<AlgDataPtr> alg_datas) {
         auto classify_result = alg_out_datas[img_record[out]]->GetTaskResult(AlgDataType::TaskDataClassify);
         if (classify_result) {
             for (const auto& el : io_puts[out]) {
+                StoreClassification(el, classification_now_ms);
                 classify_result->targets.push_back(el);
             }
         }

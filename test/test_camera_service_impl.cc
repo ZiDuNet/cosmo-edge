@@ -105,6 +105,7 @@ TEST_CASE("CameraServiceImpl: idle ONVIF reachability survives preview release",
     } tasks;
     cosmo::test::NamedExpectations expectations;
     cosmo::test::AllowTaskMutationSuccess(tasks, expectations);
+    ALLOW_CALL(tasks, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
     cosmo::test::ScopedServiceOverride<ITaskLifecycle> lifecycle(tasks);
     cosmo::test::ScopedServiceOverride<ITaskChannel> channel(tasks);
     CameraServiceImpl svc;
@@ -197,6 +198,10 @@ TEST_CASE("CameraServiceImpl: source errors survive serialization and clear afte
     } refused, available;
     const auto unavailable_url = refused.Bind(false);
     const auto available_url   = available.Bind(true);
+    std::string hostname_url   = available_url;
+    const auto host_begin      = hostname_url.find("://") + 3;
+    const auto host_end        = hostname_url.find(':', host_begin);
+    hostname_url.replace(host_begin, host_end - host_begin, "localhost");
     const auto base            = "/tmp/cosmo_camera_diagnostics_" +
                       std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
     std::filesystem::create_directories(base);
@@ -210,6 +215,7 @@ TEST_CASE("CameraServiceImpl: source errors survive serialization and clear afte
     } tasks;
     cosmo::test::NamedExpectations expectations;
     cosmo::test::AllowTaskMutationSuccess(tasks, expectations);
+    ALLOW_CALL(tasks, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
     cosmo::test::ScopedServiceOverride<ITaskLifecycle> lifecycle(tasks);
     cosmo::test::ScopedServiceOverride<ITaskChannel> channel(tasks);
     CameraServiceImpl svc;
@@ -234,7 +240,7 @@ TEST_CASE("CameraServiceImpl: source errors survive serialization and clear afte
     REQUIRE(nlohmann::json::object().get<MsgCameraAttr>().statusReason.empty());
 
     config.videoChannelId = id;
-    config.url            = available_url;
+    config.url            = hostname_url;
     REQUIRE(svc.Update(config) == util::ErrorEnum::Success);
     result = query();
     REQUIRE(result.channelStatus == ChannelStatus::ChannelStatusOnline);
@@ -385,6 +391,7 @@ TEST_CASE("CameraServiceImpl: live preview leases keep the channel active", "[Ca
 
     CameraServiceDependencies mocks;
     CameraServiceImpl svc;
+    ALLOW_CALL(mocks.taskSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
 
     MsgCameraInfo config;
     config.videoChannelId = "preview-camera";
@@ -494,6 +501,7 @@ TEST_CASE("CameraServiceImpl: concurrent explicit-id Add creates one camera",
     ALLOW_CALL(mocks.taskSvc, TaskCreate(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_))
         .RETURN(cosmo::util::ErrorEnum::Success);
     ALLOW_CALL(mocks.taskSvc, TaskChannelSetUrl(trompeloeil::_, trompeloeil::_));
+    ALLOW_CALL(mocks.taskSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
 
     CameraServiceImpl svc;
     std::atomic<bool> go{false};
@@ -548,6 +556,7 @@ TEST_CASE("CameraServiceImpl: Full lifecycle (Add Query Update Delete)", "[Camer
 
     cosmo::test::ScopedPathOverride path_override(testBaseDir, testBaseDir);
     CameraServiceDependencies mocks;
+    ALLOW_CALL(mocks.taskSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
 
     // 我们必须手动初始化 Entities 以防由于文件系统变化导致的崩溃
     CameraServiceImpl svc;
@@ -640,4 +649,165 @@ TEST_CASE("CameraServiceImpl: QueryUsbCameraList via Dependency Injection", "[Ca
     REQUIRE(hasVideo99);
 
     std::filesystem::remove_all(testDevDir);
+}
+
+// ============================================================
+// Camera group tree
+// ============================================================
+
+TEST_CASE("CameraServiceImpl: group tree validates names, parents and deletion", "[CameraService][groups]") {
+    const auto test_base = "/tmp/cosmo_camera_groups_" +
+                           std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(test_base);
+    cosmo::test::ScopedPathOverride path_override(test_base, test_base);
+
+    CameraServiceImpl svc;
+    std::vector<CameraGroupNode> groups;
+    CameraGroupUnassignedCounts unassigned;
+
+    CameraGroup root;
+    root.name = "  园区  ";
+    REQUIRE(svc.AddGroup(root) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(root.id == "G0000000001");
+    REQUIRE(root.name == "园区");
+
+    CameraGroup duplicate;
+    duplicate.name = "园区";
+    REQUIRE(svc.AddGroup(duplicate) == cosmo::util::ErrorEnum::IDExist);
+
+    CameraGroup child;
+    child.name     = "东门";
+    child.parentId = root.id;
+    REQUIRE(svc.AddGroup(child) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(svc.ListGroups(groups, unassigned) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(groups.size() == 2);
+
+    CameraGroup renamed;
+    renamed.id       = child.id;
+    renamed.name     = "西门";
+    renamed.parentId = root.id;
+    REQUIRE(svc.UpdateGroup(renamed) == cosmo::util::ErrorEnum::Success);
+
+    CameraGroup cycle;
+    cycle.id       = root.id;
+    cycle.name     = "园区";
+    cycle.parentId = child.id;
+    REQUIRE(svc.UpdateGroup(cycle) == cosmo::util::ErrorEnum::InvalidParam);
+
+    REQUIRE(svc.DeleteGroup(root.id, false) == cosmo::util::ErrorEnum::InvalidParam);
+    REQUIRE(svc.DeleteGroup(root.id, true) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(svc.ListGroups(groups, unassigned) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(groups.size() == 1);
+    REQUIRE(groups[0].id == child.id);
+    REQUIRE(groups[0].parentId.empty());
+
+    REQUIRE(svc.DeleteGroup(child.id, true) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(svc.ListGroups(groups, unassigned) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(groups.empty());
+    std::filesystem::remove_all(test_base);
+}
+
+TEST_CASE("CameraServiceImpl: cameras can be assigned and unassigned from groups",
+          "[CameraService][groups]") {
+    const auto test_base = "/tmp/cosmo_camera_group_assign_" +
+                           std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(test_base);
+    cosmo::test::ScopedPathOverride path_override(test_base, test_base);
+
+    CameraServiceDependencies mocks;
+    CameraServiceImpl svc;
+    ALLOW_CALL(mocks.taskSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
+
+    MsgCameraInfo config;
+    config.videoChannelId = "group-camera";
+    config.channelName    = "Group Camera";
+    config.url            = "rtsp://127.0.0.1:1/test";
+    config.channelType    = MsgCameraType::MsgCameraTypeLive;
+    std::string camera_id;
+    REQUIRE(svc.Add(config, camera_id) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(config.groupId.empty());
+
+    CameraGroup group;
+    group.name = "仓库";
+    REQUIRE(svc.AddGroup(group) == cosmo::util::ErrorEnum::Success);
+
+    REQUIRE(svc.AssignCameras({camera_id}, group.id) == cosmo::util::ErrorEnum::Success);
+    size_t total = 0;
+    auto rows    = svc.Query("", -1, 1, 10, total, "", group.id);
+    REQUIRE(rows.size() == 1);
+    REQUIRE(rows[0].groupId == group.id);
+    REQUIRE(rows[0].channelGroup == "仓库");
+
+    std::vector<CameraGroupNode> groups;
+    CameraGroupUnassignedCounts unassigned;
+    REQUIRE(svc.ListGroups(groups, unassigned) == cosmo::util::ErrorEnum::Success);
+    REQUIRE(groups.size() == 1);
+    REQUIRE(groups[0].total == 1);
+
+    REQUIRE(svc.DeleteGroup(group.id, false) == cosmo::util::ErrorEnum::InvalidParam);
+    REQUIRE(svc.DeleteGroup(group.id, true) == cosmo::util::ErrorEnum::Success);
+    rows = svc.Query("", -1, 1, 10, total, "", "__ungrouped__");
+    REQUIRE(rows.size() == 1);
+    REQUIRE(rows[0].groupId.empty());
+    REQUIRE(rows[0].channelGroup.empty());
+
+    REQUIRE_NOTHROW(svc.Stop());
+    std::filesystem::remove_all(test_base);
+}
+
+TEST_CASE("CameraServiceImpl: runtime status aggregates offline access and idle analysis",
+          "[CameraService][runtime]") {
+    const auto test_base = "/tmp/cosmo_camera_runtime_" +
+                           std::to_string(std::chrono::system_clock::now().time_since_epoch().count());
+    std::filesystem::create_directories(test_base);
+    cosmo::test::ScopedPathOverride path_override(test_base, test_base);
+
+    CameraServiceDependencies mocks;
+    CameraServiceImpl svc;
+    ALLOW_CALL(mocks.taskSvc, GetChannelInst(trompeloeil::_)).RETURN(nullptr);
+
+    CameraGroup group;
+    group.name = "Runtime";
+    REQUIRE(svc.AddGroup(group) == cosmo::util::ErrorEnum::Success);
+
+    MsgCameraInfo config;
+    config.videoChannelId = "runtime-camera";
+    config.channelName    = "Runtime Camera";
+    config.url            = "rtsp://127.0.0.1:1/test";
+    config.channelType    = MsgCameraType::MsgCameraTypeLive;
+    config.groupId        = group.id;
+    std::string camera_id;
+    REQUIRE(svc.Add(config, camera_id) == cosmo::util::ErrorEnum::Success);
+
+    CameraRuntimeStatus status;
+    REQUIRE(svc.GetRuntimeStatus(camera_id, status) == cosmo::util::ErrorEnum::Success);
+    CHECK(status.videoChannelId == camera_id);
+    CHECK(status.channelName == "Runtime Camera");
+    CHECK(status.groupId == group.id);
+    CHECK(status.groupName == "Runtime");
+    CHECK(status.access.state == "offline");
+    CHECK(status.decode.state == "blocked");
+    CHECK(status.decode.reason == "access_not_online");
+    CHECK(status.inference.state == "idle");
+    CHECK(status.inference.reason == "no_tasks");
+    CHECK(status.patrol.state == "idle");
+    CHECK(status.overall == "idle");
+    CHECK(status.metrics.lastFrameAgeMs == -1);
+    CHECK(status.tasks.empty());
+    CHECK(status.lastAlarm.eventId.empty());
+
+    size_t total = 0;
+    std::vector<CameraRuntimeStatus> rows;
+    REQUIRE(svc.GetRuntimeStatusPage("", -1, 1, 10, total, "", group.id, rows) ==
+            cosmo::util::ErrorEnum::Success);
+    REQUIRE(total == 1);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().videoChannelId == camera_id);
+
+    CameraRuntimeStatus missing;
+    CHECK(svc.GetRuntimeStatus("missing", missing) == cosmo::util::ErrorEnum::CameraNotExist);
+    CHECK(svc.GetRuntimeStatus("", missing) == cosmo::util::ErrorEnum::InvalidParam);
+
+    REQUIRE_NOTHROW(svc.Stop());
+    std::filesystem::remove_all(test_base);
 }

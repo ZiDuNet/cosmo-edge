@@ -12,6 +12,7 @@
 #include "flow/detect/PDinoDetector.h"
 #include "flow/detect/PSamDetector.h"
 #include "flow/landmark/PLandmark.h"
+#include "flow/logical/FilterLabelReconcile.h"
 #include "flow/logical/PictureRule.h"
 #include "flow/ocr/POcr.h"
 #include "flow/qwen3vl/PQwen3VLWorker.h"
@@ -48,9 +49,13 @@ PTaskElementPtr PTaskBase::TaskCreate(const std::string& taskId, ActionAlgPtr ac
     PTaskElementPtr task = std::make_shared<PTaskElement>();
 
     task->taskId     = taskId;
-    task->action_alg = actionAlg;
+    // Resolve stale filter labels on a task-private copy. The cached algorithm
+    // is shared by concurrent channels and must remain immutable here.
+    auto resolved_alg = std::make_shared<ActionAlg>(*actionAlg);
+    ReconcileFilterLabels(*resolved_alg, taskId);
+    task->action_alg = resolved_alg;
 
-    auto workflow = actionAlg->workFlow;
+    auto workflow = resolved_alg->workFlow;
     if (!ValidatePictureWorkflow(workflow, task->errorInfo)) {
         LOG_WARN("Invalid picture workflow: {}", task->errorInfo);
         return nullptr;

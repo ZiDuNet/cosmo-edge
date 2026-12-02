@@ -22,6 +22,11 @@ public:
 
 private:
     static constexpr int64_t kFpsMultiCount = 100;
+    // Allow a short burst so a frame source already running at (or slightly
+    // below) the configured rate is not starved by scheduler jitter.  The
+    // long-run rate still converges to ctrl_fps because tokens refill at that
+    // rate.
+    static constexpr double kTokenCapacity = 1.5;
 
     double real_fps_{0.0};
     double ctrl_fps_{0.0};
@@ -29,6 +34,7 @@ private:
     int64_t i_ctrl_fps_{0};
     std::chrono::steady_clock::time_point last_distribute_time_point_;
     bool first_frame_processed_{false};
+    double tokens_{kTokenCapacity};
 };
 
 }  // namespace cosmo::util

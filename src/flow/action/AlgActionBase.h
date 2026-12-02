@@ -56,6 +56,8 @@ enum class AlgActionType {
     AlgActionBAAssoTarget,          // Target association
     AlgActionBATargetChooseBest,    // Target selection
     AlgActionBATaskCollect,         // Collection task
+    AlgActionBATaskPatrolOutput,    // Patrol result output terminal
+    AlgActionBATaskSampleCollect,   // Sample collection output terminal
     AlgActionAAIrCheck,             // Image color mode
     AlgActionDinoDetect,            // Dino detection visual large model
     AlgActionSam2Segment,           // Sam2 segmentation visual large model

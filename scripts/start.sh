@@ -26,6 +26,20 @@ if [ "$action" != start ]; then
     exit 2
 fi
 
+rollback_flag="${COSMO_DATA_DIR}/rollback.requested"
+if [ -f "$rollback_flag" ]; then
+    rm -f -- "$rollback_flag"
+    if [ -x "${COSMO_INSTALL_DIR}/scripts/rollback.sh" ]; then
+        cosmo_log "$log_tag" "Rollback request detected; restoring the previous application"
+        if "${COSMO_INSTALL_DIR}/scripts/rollback.sh" "$log_file"; then
+            exit 0
+        fi
+        cosmo_log "$log_tag" "Rollback failed; continuing with the active application"
+    else
+        cosmo_log "$log_tag" "Rollback requested but rollback.sh is unavailable"
+    fi
+fi
+
 run_active() {
     rm -rf -- "${COSMO_UPGRADE_DIR:?}/"*
     cd "${COSMO_INSTALL_DIR}/scripts"

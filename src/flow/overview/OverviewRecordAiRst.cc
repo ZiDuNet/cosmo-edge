@@ -191,6 +191,7 @@ MsgAiDetFrame OverviewRecordAiRst::SrcData2MsgData(const DataDetTrackClassifyPtr
             rec_target.matchInfo.setPicCount = target.matchInfo.setPicCount;
             rec_target.matchInfo.matchId     = target.matchInfo.match_id;
             rec_target.matchInfo.matchDegree = target.matchInfo.match_degree;
+            rec_target.matchInfo.similarity  = target.matchInfo.similarity;
             rec_target.matchInfo.groupId     = target.matchInfo.group_id;
             rec_target.matchInfo.groupName   = target.matchInfo.group_name;
             rec_target.matchInfo.matched     = target.matchInfo.matched;

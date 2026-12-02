@@ -5,6 +5,7 @@
 
 #include "flow/alarm/AreaAlarm.h"
 #include "flow/alarm/AreaAlarmInternalTypes.h"
+#include "util/DateTimeFormat.h"
 #include "util/Log.h"
 
 static constexpr const char* kTag = "AreaAlarm ";
@@ -181,6 +182,13 @@ void AreaAlarm::AreaTargetAlarmHandLine(AlgDataPtr algData, TrackIdData& idData)
             alarmUnit.boxs.push_back(MakeAlarmBox(idData.det_el));
             alarmUnit.targets.push_back(MakeOnEventsTarget(idData.det_el));
             alarmUnit.targetHistory = idData.det_els;
+            // A line crossing is a pass-flow increment. The old code only
+            // built an alarm and left enterOrgNum at zero, so the event was
+            // reported but the counter table never advanced.
+            const auto send_time = util::GetCurrentDateTime().ToYMDHMSInt();
+            alarmUnit.passFlowData.enterOrgNum = 1;
+            alarmUnit.passFlowData.time        = std::to_string(send_time / 10000);
+            alarmUnit.passFlowData.timeSec     = std::to_string(send_time);
             if (CheckBreakAllArea(idData.pos_break_line_areas, task_area_.areas, alarmUnit.areaId,
                                   alarmUnit.areaName)) {
                 FillAlarmData(algData, alarmUnit);
@@ -199,6 +207,10 @@ void AreaAlarm::AreaTargetAlarmHandLine(AlgDataPtr algData, TrackIdData& idData)
             alarmUnit.boxs.push_back(MakeAlarmBox(idData.det_el));
             alarmUnit.targets.push_back(MakeOnEventsTarget(idData.det_el));
             alarmUnit.targetHistory = idData.det_els;
+            const auto send_time = util::GetCurrentDateTime().ToYMDHMSInt();
+            alarmUnit.passFlowData.leaveOrgNum = 1;
+            alarmUnit.passFlowData.time        = std::to_string(send_time / 10000);
+            alarmUnit.passFlowData.timeSec     = std::to_string(send_time);
             idData.neg_break_line_areas.push_back(line.area_id);
             if (CheckBreakAllArea(idData.neg_break_line_areas, task_area_.areas, alarmUnit.areaId,
                                   alarmUnit.areaName)) {

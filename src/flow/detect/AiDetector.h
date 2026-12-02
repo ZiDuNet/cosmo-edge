@@ -6,6 +6,7 @@
 #include <map>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "flow/action/AlgActionBase.h"
@@ -86,9 +87,8 @@ public:
     float AssignedFps() const;  // Sum of each channel's max-task-fps
     float DeltaFpsForTask(const std::string& channel_id, float requested_fps) const;
     bool CanAccept(const std::string& channel_id, float requested_fps) const;
-    float GetInstanceFpsBudget() const {
-        return instance_fps_budget_;
-    }
+    float GetInstanceFpsBudget() const;
+    float MeasuredCapacityFps() const;
 
     std::string GetDetectorName() const {
         return name_;
@@ -149,6 +149,7 @@ private:
     float instance_fps_budget_{kDefaultInstanceFpsBudget};  // Per-instance fps budget for placement
     ai_detector_fps::ReuseProfile reuse_profile_;           // fps-threshold reuse profile for placement
     size_t batch_count_{1};                                 // Batch size for inference
+    std::atomic<uint64_t> detect_busy_ms_{0};               // Time spent inside Detect(), for stats logging
     std::vector<AiDetectorChannel> channel_list_;           // Channels/tasks using this detector
     bool is_detector_inst_initialized_{false};
     AiDetectorUnifyPtr detector_;  // Detector inference instance
@@ -161,6 +162,16 @@ private:
     std::map<std::string, TaskBaseArea> task_areas_;
     std::map<std::string, std::deque<DataDetTrackClassify>> task_histories_;
     std::map<std::string, OverviewRecordAiRstPtr> overview_rec_insts_;
+    // Fair-share scheduling: the shared upstream queue is tapped into a
+    // per-channel "latest frame" slot, and run() serves those slots
+    // round-robin. A plain FIFO starves channels whenever the instance is at
+    // capacity, because whichever channel happens to enqueue when the queue is
+    // full loses every time (observed: 2.3 fps vs 4.9 fps in one instance).
+    std::unordered_map<std::string, AlgDataPtr> fair_pending_;
+    uint64_t fair_serve_seq_{0};
+    std::unordered_map<std::string, uint64_t> fair_last_seq_;
+    std::unordered_map<std::string, uint64_t> fair_arrived_stats_;
+    std::unordered_map<std::string, uint64_t> fair_served_stats_;
 };
 using AiDetectorPtr = std::shared_ptr<AiDetector>;
 }  // namespace cosmo

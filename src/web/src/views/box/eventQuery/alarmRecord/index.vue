@@ -13,6 +13,7 @@
       </div>
     </header>
     <LayaReviewDialog v-model="layaVisible" :event-id="layaEventId" />
+    <AlarmReviewDialog v-model:visible="reviewVisible" :event="reviewEvent" @saved="onReviewSaved" />
     <TopBar ref="topBarRef" :dataSouce="topBarData" :formData="formData" :labelWidth="60" :defaultExpand="true" @search="searchList" />
 
     <div class="table-container">
@@ -60,10 +61,18 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column :label="t('field.actions')" fixed="right" :width="currentLocale === 'en-US' ? '320' : '260'">
+        <el-table-column :label="t('event.review.status')" width="110">
+          <template #default="{ row }">
+            <el-tag :type="reviewTagType(row.reviewStatus)" effect="plain" size="small">
+              {{ reviewStatusText(row.reviewStatus) }}
+            </el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('field.actions')" fixed="right" :width="currentLocale === 'en-US' ? '380' : '320'">
           <template #default="{ row }">
             <div class="operation-btns">
-              <el-button link class="ui-action ui-action-view" @click="layaEventId = row.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
+              <el-button link class="ui-action ui-action-edit" @click="openReview(row)">{{ t('event.review.action') }}</el-button>
+              <el-button link class="ui-action ui-action-view" @click="layaEventId = row.id; layaVisible = true">{{ t('event.review.aiAction') }}</el-button>
               <el-button link @click="handleDetail(row)" class="ui-action ui-action-view">{{ t('action.details') }}</el-button>
               <el-button link class="ui-action ui-action-upload" v-if="runMode != 1 && checkRuku(row)" @click="handleRuku(row)">{{ t('event.captureImageStorage') }}</el-button>
               <el-button v-if="row.video" link class="ui-action ui-action-play" @click="onCheckVideo(row, 1)">{{ t('event.videoPlayback') }}</el-button>
@@ -89,9 +98,14 @@
               <div class="grid-info">
                 <div class="event-card-heading">
                   <h3 :title="resolveResourceAlgorithmName(item)">{{ resolveResourceAlgorithmName(item) }}</h3>
-                  <span class="event-report-status" :class="item.reportStatus === 1 ? 'is-uploaded' : 'is-pending'">
-                    {{ reportStatusText(item.reportStatus) }}
-                  </span>
+                  <div class="event-card-badges">
+                    <span class="event-review-status" :class="`is-review-${item.reviewStatus || 0}`">
+                      {{ reviewStatusText(item.reviewStatus) }}
+                    </span>
+                    <span class="event-report-status" :class="item.reportStatus === 1 ? 'is-uploaded' : 'is-pending'">
+                      {{ reportStatusText(item.reportStatus) }}
+                    </span>
+                  </div>
                 </div>
                 <div class="event-location">
                   <span :title="`${t('field.channelName')}${localeColon}${item.channelName || '—'}`">{{ item.channelName || '—' }}</span>
@@ -100,7 +114,8 @@
                 <time class="event-time" :title="t('event.alarmTime')">{{ dateFormat(item.timestamp) }}</time>
               </div>
               <div class="grid-actions">
-                <el-button link class="ui-action ui-action-edit" @click="layaEventId = item.id; layaVisible = true">{{ t('visualReview.review') }}</el-button>
+                <el-button link class="ui-action ui-action-edit" @click="openReview(item)">{{ t('event.review.action') }}</el-button>
+                <el-button link class="ui-action ui-action-view" @click="layaEventId = item.id; layaVisible = true">{{ t('event.review.aiAction') }}</el-button>
                 <el-button link class="primary-text ui-action ui-action-view" @click="handleDetail(item)">{{ t('action.details') }}</el-button>
                 <el-button link class="ui-action ui-action-upload" v-if="checkRuku(item)" @click="handleRuku(item)">{{ t('event.captureImageStorage') }}</el-button>
                 <el-button link class="ui-action ui-action-play" v-if="item.video" @click="onCheckVideo(item, 1)">{{ t('event.videoPlayback') }}</el-button>
@@ -129,6 +144,7 @@
 <script setup>
 import { ref, reactive, watch, onMounted, getCurrentInstance } from 'vue'
 import LayaReviewDialog from '../components/LayaReviewDialog.vue'
+import AlarmReviewDialog from '../components/AlarmReviewDialog.vue'
 import TopBar from '@/components/TopBar.vue'
 import moment from 'moment'
 import detailDialog from '../components/detailDialog.vue'
@@ -150,6 +166,8 @@ const detailData = ref({})
 const videoDialogVisiable = ref(false)
 const layaVisible = ref(false)
 const layaEventId = ref('')
+const reviewVisible = ref(false)
+const reviewEvent = ref(null)
 const currentEvent = ref(null)
 const downloadName = ref('')
 const rukuDialogVisible = ref(false)
@@ -212,6 +230,19 @@ const topBarData = reactive({
           value: 1
         }
       ]
+    },
+    {
+      labelI18nKey: 'event.review.status',
+      type: 'select',
+      model: 'reviewStatus',
+      filterable: true,
+      dataList: [
+        { labelI18nKey: 'event.review.filterAll', value: '' },
+        { labelI18nKey: 'event.review.pending', value: 0 },
+        { labelI18nKey: 'event.review.confirmed', value: 1 },
+        { labelI18nKey: 'event.review.falsePositive', value: 2 },
+        { labelI18nKey: 'event.review.ignored', value: 3 }
+      ]
     }
   ]
 })
@@ -220,7 +251,8 @@ const formData = reactive({
   times: null,
   videoChannelName: '',
   algorithmCode: '',
-  reportStatus: ''
+  reportStatus: '',
+  reviewStatus: ''
 })
 
 const pageData = reactive({
@@ -237,6 +269,20 @@ const dateFormat = (value) => {
 
 const reportStatusText = (status) => {
   return status === 1 ? t('event.uploaded') : t('event.notUploaded')
+}
+
+const reviewStatusText = (status) => {
+  if (Number(status) === 1) return t('event.review.confirmed')
+  if (Number(status) === 2) return t('event.review.falsePositive')
+  if (Number(status) === 3) return t('event.review.ignored')
+  return t('event.review.pending')
+}
+
+const reviewTagType = (status) => {
+  if (Number(status) === 1) return 'success'
+  if (Number(status) === 2) return 'warning'
+  if (Number(status) === 3) return 'info'
+  return 'danger'
 }
 
 // 更新算法下拉列表选项
@@ -310,7 +356,9 @@ const { eventTableRef, selectedIds: multipleSelections, deleting, allGridSelecte
     categorys: ['2', '3'],
     videoChannelName: formData.videoChannelName || undefined,
     reportStatus:
-      formData.reportStatus === '' ? undefined : formData.reportStatus
+      formData.reportStatus === '' ? undefined : formData.reportStatus,
+    reviewStatus:
+      formData.reviewStatus === '' ? undefined : Number(formData.reviewStatus)
   }),
   onRemoved: ids => {
     if (ids.includes(detailData.value?.id)) { detailDialogVisible.value = false; detailData.value = {} }
@@ -323,6 +371,20 @@ const { eventTableRef, selectedIds: multipleSelections, deleting, allGridSelecte
 const handleDetail = (row) => {
   detailData.value = row
   detailDialogVisible.value = true
+}
+
+const openReview = (row) => {
+  reviewEvent.value = row
+  reviewVisible.value = true
+}
+
+const onReviewSaved = (review) => {
+  const update = (row) => {
+    if (row?.id === review.id) Object.assign(row, review)
+  }
+  tableData.value.forEach(update)
+  update(detailData.value)
+  update(reviewEvent.value)
 }
 
 const onCheckVideo = (detail, type) => {
@@ -573,6 +635,28 @@ onMounted(() => {
 
   &.is-uploaded { color: var(--success-color); }
   &.is-pending { color: var(--text-secondary); }
+}
+
+.event-card-badges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.event-review-status {
+  display: inline-flex;
+  padding: 1px 7px;
+  border: 1px solid currentColor;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 1.5;
+  white-space: nowrap;
+
+  &.is-review-0 { color: var(--danger-color, #f56c6c); }
+  &.is-review-1 { color: var(--success-color, #67c23a); }
+  &.is-review-2 { color: var(--warning-color, #e6a23c); }
+  &.is-review-3 { color: var(--text-secondary); }
 }
 
 .event-location {

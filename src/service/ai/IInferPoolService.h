@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <cstddef>
 #include <memory>
 #include <string>
 
@@ -28,6 +29,9 @@ public:
 
     /// Returns (or creates) the detection model pool for the given algorithm code.
     [[nodiscard]] virtual cosmo::DetectorPoolPtr GetDetectPool(const std::string& alg_code) = 0;
+
+    /// Apply a new per-model instance limit to already-created pools.
+    virtual void SetPerModelLimit(size_t /*limit*/) {}
 };
 
 }  // namespace cosmo::service

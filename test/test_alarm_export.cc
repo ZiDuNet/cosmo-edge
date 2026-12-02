@@ -54,7 +54,7 @@ TEST_CASE("Alarm export: recognition CSV escapes quotes inside text fields", "[a
     REQUIRE(csv.str() ==
             "\"2\t\",\"人脸\"\"识别\"\"\t\",\"http://localhost/抓拍\"\"1\"\".jpg\t\","
             "\"http://localhost/底库\"\"3\"\".jpg\t\",\"http://localhost/全景\"\"2\"\".jpg\t\","
-            "\"人员\"\"库\"\"\t\",\"0.5\t\",\"张\"\"三\"\",四\t\",\"ID\"\"001\"\"\t\","
+            "\"人员\"\"库\"\"\t\",\"\t\",\"0.5\t\",\"张\"\"三\"\",四\t\",\"ID\"\"001\"\"\t\","
             "\"通道\"\"东\"\"\t\",\"2026-09-28 12:00:00\t\",\"Uploaded\t\",\"\t\"\n");
 }
 

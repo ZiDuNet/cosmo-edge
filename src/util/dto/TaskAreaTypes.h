@@ -87,6 +87,7 @@ struct MsgMatchInfo {
                                // comparison (no alarm). setPicCount>0: participated in comparison
     std::string matchId;       // Highest score target ID (highest similarity even if threshold not met)
     float matchDegree{-1.0};   // Highest similarity score
+    float similarity{-1.0};    // Raw cosine similarity in [-1,1], -1 when unavailable
     std::string groupId;       // Highest score match library ID
     std::string groupName;     // Highest score match library name
     bool matched{false};       // Matched

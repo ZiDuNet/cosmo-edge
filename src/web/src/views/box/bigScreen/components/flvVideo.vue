@@ -4,7 +4,11 @@
       <video v-if="isShowVideo" ref="video" class="video" :style="{ objectFit: fitMode }" muted>
         Sorry, your browser doesn't support embedded videos.
       </video>
-      <div v-if="isShowLoading" class="loading-spinner"></div>
+      <img v-if="posterUrl" class="video-poster" :src="posterUrl" alt="" aria-hidden="true" />
+      <div v-if="isShowLoading" class="loading-indicator" role="status">
+        <div class="loading-spinner"></div>
+        <span v-if="isShowReconnecting">{{ t('event.reconnecting') }}</span>
+      </div>
       <div v-if="isShowStopPreview" class="stop-preview">
         <el-icon class="empty-camera-icon" aria-hidden="true"><VideoCamera /></el-icon>
         <span>{{ t('event.noVideoSignal') }}</span>
@@ -39,10 +43,15 @@
 
 <script setup>
 import { ref, shallowRef, nextTick, watch, onBeforeUnmount, onMounted, getCurrentInstance } from 'vue'
-import flvjs from 'flv.js'
+// mpegts.js is loaded as a classic script from /lib/mpegts.js. Unlike flv.js
+// it can play WebSocket-FLV, which avoids the browser's six-connection limit
+// per HTTP origin on 6/9/16-tile walls.
+const flvjs = window.mpegts
 import { FullScreen, ScaleToOriginal, Close, VideoCamera } from '@element-plus/icons-vue'
 import { createWhepPlayer } from '@/utils/whepPlayer'
+import { attachPlayerWatchdog } from '@/utils/playerWatchdog'
 import LiveDiagnosticsPanel from './LiveDiagnosticsPanel.vue'
+import { buildMediaUrl } from '@/utils/mediaUrl'
 import { t, localeColon } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 
@@ -72,13 +81,18 @@ const isShowVideo = ref(true)
 const showDiagnostics = ref(false)
 const timers = ref(null)
 const isShowLoading = ref(false)
+const isShowReconnecting = ref(false)
 const restartInterval = ref(null)
 const algorithmId = ref('')
 const algorithmOverlayList = ref([])
 const flvRetryCount = ref(0)
 const flvRetryTimer = ref(null)
+const streamRetryCount = ref(0)
+const streamRetryTimer = ref(null)
+let keepAliveFailureCount = 0
 const chaseFrameTimer = ref(null)
 const loadingFallbackTimer = ref(null)
+const posterUrl = ref('')
 const video = ref(null)
 const videoContainer = ref(null)
 let _onCanPlay = null
@@ -94,9 +108,129 @@ let isUnmounted = false
 let playbackAttempt = null
 let playbackRevision = 0
 let releaseRetiringStopWait = null
+let playbackWatchdog = null
 const retiringStopsByKey = new Map()
-// Backend expires a viewer after a 10s threshold fails six 10s watchdog checks.
-const kViewerWatchdogGraceMs = 80000
+// A failed Stop usually means the request never reached the backend. Wait only
+// briefly for the retiring viewer before reconnecting; the backend watchdog
+// still reclaims any stale viewer if the Stop was partially processed.
+const kViewerWatchdogGraceMs = 10000
+const kStreamRetryDelaysMs = [2000, 5000, 10000, 20000, 30000]
+// A reverse proxy may not expose /ws-live even though the backend advertises
+// ws-flv.  Remember that for a short period so every tile does not wait for a
+// WebSocket timeout before falling back to HTTP-FLV.
+const kWsFlvFailureCooldownMs = 60000
+let wsFlvUnavailableUntil = 0
+const wsFlvCoolingDown = () => Date.now() < wsFlvUnavailableUntil
+
+const fallbackWsToHttpFlv = (session, reason) => {
+  if (!session || session.playbackProtocol !== 'ws-flv') return false
+  if (session.wsFallbackAttempted || !session.fallbackFlvUrl) return false
+  session.wsFallbackAttempted = true
+  session.playbackProtocol = 'httpflv'
+  session.sourceUrl = session.fallbackFlvUrl
+  flvRetryCount.value = 0
+  wsFlvUnavailableUntil = Date.now() + kWsFlvFailureCooldownMs
+  console.warn('[Video] WS-FLV unavailable, fallback to HTTP-FLV:', reason, session.fallbackFlvUrl)
+  return true
+}
+
+const clearStreamRetry = () => {
+  if (streamRetryTimer.value) {
+    clearTimeout(streamRetryTimer.value)
+    streamRetryTimer.value = null
+  }
+  streamRetryCount.value = 0
+  isShowReconnecting.value = false
+}
+
+const capturePoster = () => {
+  const videoEl = video.value
+  if (!videoEl?.videoWidth || !videoEl?.videoHeight) return
+  try {
+    const canvas = document.createElement('canvas')
+    canvas.width = videoEl.videoWidth
+    canvas.height = videoEl.videoHeight
+    canvas.getContext('2d').drawImage(videoEl, 0, 0, canvas.width, canvas.height)
+    posterUrl.value = canvas.toDataURL('image/jpeg', 0.6)
+  } catch (error) {
+    console.warn('[Video] Failed to capture the last frame:', error)
+  }
+}
+
+const stopPlaybackWatchdog = () => {
+  if (playbackWatchdog) {
+    playbackWatchdog.stop()
+    playbackWatchdog = null
+  }
+}
+
+const startPlaybackWatchdog = (videoEl, session, flvPlayer) => {
+  stopPlaybackWatchdog()
+  playbackWatchdog = attachPlayerWatchdog(videoEl, (reason) => {
+    if (isUnmounted || activeStreamSession !== session || player.value !== flvPlayer) {
+      return
+    }
+    console.warn('[Video] HTTP-FLV playback stalled:', reason)
+    capturePoster()
+    scheduleFlvPlayerRetry(session)
+  }, { stallMs: 12000, graceMs: 15000 })
+}
+
+const shouldRetryLiveRequest = (error) => {
+  const status = Number(error?.response?.status || 0)
+  const msgCode = Number(
+    error?.resMsg?.[0]?.msgCode ??
+    error?.response?.data?.resMsg?.[0]?.msgCode ??
+    0
+  )
+  return status === 0 || status === 408 || status === 425 || status === 429 ||
+    status >= 500 || msgCode === 12801
+}
+
+const scheduleStreamRetry = (session, error) => {
+  if (isUnmounted || streamRetryTimer.value || !session?.channelId ||
+      !sameStreamKey(latestDesiredSession, session) ||
+      props.channelId !== session.channelId ||
+      !shouldRetryLiveRequest(error)) {
+    return false
+  }
+
+  const index = Math.min(
+    streamRetryCount.value,
+    kStreamRetryDelaysMs.length - 1
+  )
+  const delay = kStreamRetryDelaysMs[index]
+  streamRetryCount.value++
+  if (streamRetryCount.value > 3) {
+    // The source has been unavailable for a while.  Keep retrying quietly at
+    // the 30s cadence instead of leaving the tile in a permanent "重联中"
+    // spinner, which looks like a stuck UI.
+    isShowLoading.value = false
+    isShowReconnecting.value = false
+    isShowStopPreview.value = true
+  } else {
+    isShowLoading.value = true
+    isShowReconnecting.value = streamRetryCount.value > 1
+    isShowStopPreview.value = false
+  }
+  console.warn(`[Video] Live stream retry ${streamRetryCount.value} in ${delay}ms`)
+
+  streamRetryTimer.value = setTimeout(() => {
+    streamRetryTimer.value = null
+    if (isUnmounted || props.channelId !== session.channelId ||
+        !sameStreamKey(latestDesiredSession, session)) {
+      isShowLoading.value = false
+      isShowReconnecting.value = false
+      streamRetryCount.value = 0
+      return
+    }
+    if (streamRetryCount.value <= 3) {
+      isShowReconnecting.value = true
+    }
+    void getrequestLiveStream('request-retry')
+  }, delay)
+  return true
+}
 
 const sameStreamKey = (left, right) => {
   return Boolean(left && right) &&
@@ -208,11 +342,21 @@ const getstreamkeepalive = async () => {
       channelId: session.channelId,
       algorithmId: session.algorithmId
     })
+    keepAliveFailureCount = 0
   } catch (error) {
     // A reconnect can create a new viewer with the same channel/algorithm
     // while an earlier heartbeat is still in flight. Object identity keeps a
     // late failure from tearing down that replacement viewer.
     if (activeStreamSession !== session) return
+    // One lost keepalive is usually a proxy hiccup, not a dead viewer. Tear
+    // the stream down only after two consecutive failures so a transient
+    // network error does not make every tile restart at once.
+    keepAliveFailureCount += 1
+    if (keepAliveFailureCount < 2) {
+      console.warn('[Video] Stream keepalive failed once, will retry:', error)
+      return
+    }
+    keepAliveFailureCount = 0
 
     console.warn('[Video] Stream keepalive failed:', error)
     clearHeartbeat()
@@ -243,6 +387,7 @@ const getstreamkeepalive = async () => {
 
 const sendHeartBeat = (time) => {
   clearHeartbeat()
+  keepAliveFailureCount = 0
   void getstreamkeepalive()
   const interval = Number(time)
   if (!Number.isFinite(interval) || interval <= 0) return
@@ -253,6 +398,7 @@ const sendHeartBeat = (time) => {
 }
 
 const startProvisionalHeartbeat = (session) => {
+  keepAliveFailureCount = 0
   let timer = null
   let stopped = false
   let inFlight = false
@@ -273,8 +419,11 @@ const startProvisionalHeartbeat = (session) => {
         channelId: session.channelId,
         algorithmId: session.algorithmId
       })
+      keepAliveFailureCount = 0
     } catch (error) {
-      if (!stopped) {
+      if (stopped) return
+      keepAliveFailureCount += 1
+      if (keepAliveFailureCount >= 2) {
         stop()
         if (playbackAttempt) playbackAttempt.cancel(error)
         rejectFailure(error)
@@ -293,22 +442,60 @@ const startProvisionalHeartbeat = (session) => {
 }
 
 const buildStreamSession = (session, stream) => {
-  const domain = window.location.hostname
-  const streamScheme = window.location.protocol === 'https:' ? 'https' : 'http'
   const protocol = stream.protocol || 'httpflv'
+  // Keep the FLV fallback on the same origin as the web UI.  Deployments
+  // commonly expose only the nginx entry port (not SRS 18088 directly), so a
+  // host:18088 URL is unreachable behind a reverse proxy.
   const fallbackUrl = stream.flvUrl
-    ? `${streamScheme}://${domain}:${stream.httpPort || 8080}${stream.flvUrl}`
-    : `${streamScheme}://${domain}:${stream.port}${stream.url}`
-  const primaryUrl = protocol === 'webrtc'
-    ? `${streamScheme}://${domain}:${stream.rtcApiPort || stream.port || 1985}${stream.webrtcUrl || stream.url}`
-    : `${streamScheme}://${domain}:${stream.httpPort || stream.port}${stream.flvUrl || stream.url}`
+    ? buildMediaUrl(stream.flvUrl)
+    : buildMediaUrl(stream.url)
+  const buildWsUrl = (raw) => {
+    if (!raw) return ''
+    if (/^wss?:\/\//i.test(raw)) return raw
+    const configured = (typeof window !== 'undefined' &&
+      (window.__ZLM_WS_BASE__ || window.localStorage?.getItem('zlmWsBase'))) ||
+      import.meta.env.VITE_ZLM_WS_BASE || ''
+    const wsScheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
+    const host = window.location.hostname
+    const directHost = host === 'localhost' || host === '127.0.0.1' || /^\d+\.\d+\.\d+\.\d+$/.test(host)
+    let base
+    let suffix = raw.startsWith('/') ? raw : `/${raw}`
+    if (configured) {
+      base = String(configured).replace(/\/+$/, '')
+    } else if (directHost) {
+      base = `${wsScheme}//${host}:18090`
+    } else {
+      // The deployment's existing /wsInterface/ nginx location already
+      // forwards WebSocket upgrades to the engine.  The engine relays this
+      // path to ZLM, so no extra public media port or nginx location is
+      // required for 9/16-tile walls.
+      base = `${wsScheme}//${window.location.host}/wsInterface/live`
+      suffix = suffix.replace(/^\/live\//, '/')
+    }
+    return `${base}${suffix}`
+  }
+  let playbackProtocol = protocol
+  let primaryUrl
+  if (protocol === 'ws-flv') {
+    primaryUrl = buildWsUrl(stream.url)
+  } else if (protocol === 'webrtc') {
+    primaryUrl = buildMediaUrl(stream.webrtcUrl || stream.url)
+  } else {
+    primaryUrl = buildMediaUrl(stream.flvUrl || stream.url)
+  }
+
+  if (protocol === 'ws-flv' && wsFlvCoolingDown() && fallbackUrl) {
+    playbackProtocol = 'httpflv'
+    primaryUrl = fallbackUrl
+  }
 
   return {
     channelId: session.channelId,
     algorithmId: session.algorithmId,
-    playbackProtocol: protocol,
+    playbackProtocol,
     sourceUrl: primaryUrl,
     fallbackFlvUrl: fallbackUrl,
+    wsFallbackAttempted: false,
     keepAliveInterval: Number(stream.keepAliveInterval) * 1000
   }
 }
@@ -336,6 +523,7 @@ const performLiveStreamRequest = async (session, generation, reason) => {
   if (sameStreamKey(previousSession, session)) {
     const shouldRebuildPlayer = reason === 'timer' || reason === 'flv-retry'
     if (!shouldRebuildPlayer) {
+      clearStreamRetry()
       clearPendingSession(session)
       isShowLoading.value = false
       isShowStopPreview.value = false
@@ -344,7 +532,9 @@ const performLiveStreamRequest = async (session, generation, reason) => {
     try {
       await playVideo(previousSession)
       if (activeStreamSession === previousSession) {
+        clearStreamRetry()
         clearPendingSession(session)
+        isShowLoading.value = false
         isShowStopPreview.value = false
         return
       }
@@ -384,8 +574,11 @@ const performLiveStreamRequest = async (session, generation, reason) => {
 
   if (isUnmounted || generation !== streamRequestGeneration) return
 
-  isShowLoading.value = true
-  isShowStopPreview.value = false
+  const quietRetry = streamRetryCount.value > 3
+  if (!quietRetry) {
+    isShowLoading.value = true
+    isShowStopPreview.value = false
+  }
   flvRetryCount.value = 0
   let candidateViewerOwned = false
   let playerWasReplaced = false
@@ -416,6 +609,12 @@ const performLiveStreamRequest = async (session, generation, reason) => {
     if (!stream) {
       throw new Error('Live stream response is missing stream information')
     }
+    if (!stream.flvUrl && !stream.url) {
+      // ViewerCreate failures return the DTO's default placeholder (ports
+      // 8080/8081, empty URLs). Never hand that to the player: it would retry
+      // forever against an empty source.
+      throw new Error('Live stream response contains no playable URL')
+    }
 
     const candidateSession = buildStreamSession(session, stream)
     console.log('视频预览地址==>', candidateSession.sourceUrl, '--------')
@@ -444,6 +643,7 @@ const performLiveStreamRequest = async (session, generation, reason) => {
     // later playback error, retry, or user stop can still override it.
     isShowLoading.value = false
     isShowStopPreview.value = false
+    clearStreamRetry()
 
     if (previousViewerStillActive && previousSession) {
       // Stop is intentionally attempted once. If it fails, its heartbeat has
@@ -518,7 +718,10 @@ const performLiveStreamRequest = async (session, generation, reason) => {
         index: props.index
       })
     } else {
-      isShowStopPreview.value = true
+      isShowLoading.value = false
+      if (!scheduleStreamRetry(session, error)) {
+        isShowStopPreview.value = true
+      }
     }
   }
 }
@@ -536,6 +739,14 @@ const getrequestLiveStream = (reason = 'prop-sync') => {
   const currentOperationSession = pendingStreamSession || activeStreamSession || latestDesiredSession
   const supersedesPlayback = currentOperationSession &&
     !sameStreamKey(currentOperationSession, session)
+  if (streamRetryTimer.value) {
+    clearTimeout(streamRetryTimer.value)
+    streamRetryTimer.value = null
+  }
+  if (supersedesPlayback) {
+    streamRetryCount.value = 0
+    isShowReconnecting.value = false
+  }
   pendingStreamSession = session
   latestDesiredSession = session
   const generation = ++streamRequestGeneration
@@ -578,6 +789,7 @@ const scheduleFlvPlayerRetry = (session) => {
       void playVideo(session).then(() => {
         if (activeStreamSession === session &&
             sameStreamKey(latestDesiredSession, session)) {
+          clearStreamRetry()
           isShowStopPreview.value = false
         }
       }).catch((retryError) => {
@@ -607,7 +819,9 @@ const playVideo = async (session) => {
   destroyVideo()
   const attempt = createPlaybackAttempt()
   playbackAttempt = attempt
-  isShowLoading.value = true
+  if (streamRetryCount.value <= 3) {
+    isShowLoading.value = true
+  }
   isShowVideo.value = true
 
   try {
@@ -624,6 +838,18 @@ const playVideo = async (session) => {
     }
   } catch (error) {
     const playbackError = createPlaybackError(error, attempt)
+    const ownsPlayback = playbackAttempt === attempt &&
+      sameStreamKey(latestDesiredSession, session)
+    if (ownsPlayback && fallbackWsToHttpFlv(session, playbackError)) {
+      if (playbackAttempt === attempt) {
+        destroyVideo({ cancelPlaybackAttempt: false })
+      }
+      playbackAttempt = attempt
+      isShowLoading.value = true
+      isShowVideo.value = true
+      await playFlv(session.sourceUrl, session, attempt)
+      return
+    }
     // Only the attempt that still owns the player may tear it down. A stale
     // retry can reject after a newer stream has already installed its player.
     if (playbackAttempt === attempt) {
@@ -683,7 +909,9 @@ const playWebRtc = (session, attempt) => {
       }
       if (!session.fallbackFlvUrl) {
         isShowLoading.value = false
-        isShowStopPreview.value = true
+        if (!scheduleStreamRetry(session, error)) {
+          isShowStopPreview.value = true
+        }
         proxy.$message.error(error?.message || t('event.webRtcConnectionFailed'))
         return
       }
@@ -724,6 +952,7 @@ const playWebRtc = (session, attempt) => {
           if (settled || playbackAttempt !== attempt ||
               webRtcPlayer.value !== whepPlayer) return
           isShowLoading.value = false
+          clearStreamRetry()
           flvRetryCount.value = 0
           finish(resolve)
         },
@@ -738,7 +967,7 @@ const playWebRtc = (session, attempt) => {
 }
 
 const playFlv = (url, session, attempt) => {
-  if (!flvjs.isSupported()) {
+  if (!flvjs || !flvjs.isSupported()) {
     proxy.$message.error(t('event.videoPreviewUnsupported'))
     throw new Error('Browser does not support HTTP-FLV playback')
   }
@@ -760,8 +989,15 @@ const playFlv = (url, session, attempt) => {
       loadStartTimeout: 10000
     },
     {
-      enableStashBuffer: false,
-      autoCleanupSourceBuffer: true
+      // A small stash buffer absorbs jitter from the reverse proxy and SRS.
+      // With no buffer, a single late packet freezes the picture and the
+      // watchdog reports a stall even though the stream is still alive.
+      enableStashBuffer: true,
+      stashInitialSize: 256 * 1024,
+      lazyLoad: false,
+      autoCleanupSourceBuffer: true,
+      autoCleanupMaxBackwardDuration: 30,
+      autoCleanupMinBackwardDuration: 15
     }
   )
   player.value = flvPlayer
@@ -810,7 +1046,10 @@ const playFlv = (url, session, attempt) => {
         if (settled || playbackAttempt !== attempt ||
             player.value !== flvPlayer) return
         isShowLoading.value = false
+        clearStreamRetry()
         flvRetryCount.value = 0
+        posterUrl.value = ''
+        startPlaybackWatchdog(videoEl, session, flvPlayer)
         finish()
       }).catch((error) => {
         if (settled || playbackAttempt !== attempt ||
@@ -821,12 +1060,13 @@ const playFlv = (url, session, attempt) => {
     _onCanPlay = onCanPlay
     videoEl.addEventListener('canplay', onCanPlay)
 
-    // 追帧：延迟超过 3s 时跳到最新帧
+    // 追帧：延迟超过 5s 时跳到最新帧。低于该阈值时保留缓冲，避免
+    // 每次定时器都打断解码造成画面卡顿。
     chaseFrameTimer.value = setInterval(() => {
       if (!videoEl.buffered.length) return
       const end = videoEl.buffered.end(0)
       const diff = end - videoEl.currentTime
-      if (diff >= 3) {
+      if (diff >= 5) {
         videoEl.currentTime = end
       }
     }, 3000)
@@ -844,20 +1084,33 @@ const playFlv = (url, session, attempt) => {
     onError = (error) => {
       if (!settled) {
         console.log('==========FLV ERROR ============', error)
+        capturePoster()
         finish(error)
         return
       }
       if (activeStreamSession !== session || player.value !== flvPlayer) return
 
       console.log('==========FLV ERROR ============', error)
+      capturePoster()
+      if (fallbackWsToHttpFlv(session, error)) {
+        void playVideo(session).catch((fallbackError) => {
+          if (isPlaybackSuperseded(fallbackError) || isUnmounted ||
+              activeStreamSession !== session ||
+              !sameStreamKey(latestDesiredSession, session)) return
+          console.warn('[Video] WS-FLV fallback failed:', fallbackError)
+          scheduleFlvPlayerRetry(session)
+        })
+        return
+      }
       scheduleFlvPlayerRetry(session)
     }
     _onError = onError
     flvPlayer.on(flvjs.Events.ERROR, onError)
 
+    const setupTimeoutMs = session.playbackProtocol === 'ws-flv' ? 15000 : 10000
     setupTimeout = setTimeout(() => {
       finish(new Error('HTTP-FLV media setup timeout'))
-    }, 10000)
+    }, setupTimeoutMs)
     loadingFallbackTimer.value = setupTimeout
 
     if (attempt.cancelled) return onCancelled(attempt.reason)
@@ -881,6 +1134,7 @@ const destroyVideo = ({ cancelPlaybackAttempt = true } = {}) => {
     webRtcPlayer.value = null
     void currentWebRtcPlayer.stop()
   }
+  stopPlaybackWatchdog()
   if (flvRetryTimer.value) {
     clearTimeout(flvRetryTimer.value)
     flvRetryTimer.value = null
@@ -927,6 +1181,7 @@ const destroyVideo = ({ cancelPlaybackAttempt = true } = {}) => {
 
 const stop = async () => {
   ++streamRequestGeneration
+  clearStreamRetry()
   if (releaseRetiringStopWait) {
     const releaseWait = releaseRetiringStopWait
     releaseRetiringStopWait = null
@@ -936,6 +1191,7 @@ const stop = async () => {
   latestDesiredSession = null
   isShowLoading.value = false
   isShowStopPreview.value = true
+  posterUrl.value = ''
   clearHeartbeat()
   destroyVideo()
   const session = activeStreamSession
@@ -946,6 +1202,39 @@ const stop = async () => {
 const stopPreview = () => {
   void stop()
   emit('stop', props.index)
+}
+
+const sendUnloadStop = () => {
+  const session = activeStreamSession || latestDesiredSession
+  if (!session?.channelId) return
+  const token = localStorage.getItem('mtk') || ''
+  const body = JSON.stringify({
+    channelId: session.channelId,
+    algorithmId: session.algorithmId || ''
+  })
+  try {
+    // keepalive lets the browser finish this request even while the page is
+    // being torn down.  The normal axios path is often cancelled on close,
+    // which leaves the ZLM stream proxy alive until its watchdog fires.
+    void fetch('/gtw/cwai/LiveStream/StreamStop', {
+      method: 'POST',
+      keepalive: true,
+      credentials: 'same-origin',
+      headers: {
+        'Content-Type': 'application/json',
+        mtk: token,
+        token,
+        fileMode: '1'
+      },
+      body
+    })
+  } catch (error) {
+    console.warn('[Video] Failed to send unload stream stop:', error)
+  }
+}
+
+const handlePageHide = () => {
+  sendUnloadStop()
 }
 
 const overlayAlgorithmChange = (val) => {
@@ -992,17 +1281,21 @@ watch(() => props.taskList, (taskList) => {
 }, { immediate: true, deep: true })
 
 watch(() => props.channelId, () => {
+  clearStreamRetry()
+  posterUrl.value = ''
   isShowStopPreview.value = false
   getrequestLiveStream()
 }, { immediate: true })
 
 watch(() => props.runAlgorithmId, (newVal) => {
+  clearStreamRetry()
   algorithmId.value = newVal || ''
   getrequestLiveStream()
   console.log('====runAlgorithmId====', algorithmId.value)
 })
 
 onMounted(() => {
+  window.addEventListener('pagehide', handlePageHide)
   restartInterval.value = setInterval(() => {
     getrequestLiveStream('timer')
   }, getRestartTime())
@@ -1010,6 +1303,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   isUnmounted = true
+  window.removeEventListener('pagehide', handlePageHide)
+  clearStreamRetry()
   if (restartInterval.value) {
     clearInterval(restartInterval.value)
     restartInterval.value = null
@@ -1041,7 +1336,19 @@ onBeforeUnmount(() => {
 }
 
 .video {
+  position: relative;
+  z-index: 1;
   display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #11151c;
+}
+
+.video-poster {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
   width: 100%;
   height: 100%;
   object-fit: contain;
@@ -1145,13 +1452,24 @@ onBeforeUnmount(() => {
   span { font-size: 13px; }
 }
 
-.loading-spinner {
+.loading-indicator {
   position: absolute;
   top: 50%;
   left: 50%;
+  z-index: 3;
+  display: flex;
+  flex-flow: column;
+  align-items: center;
+  gap: 8px;
+  color: #a9b3c2;
+  font-size: 12px;
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+}
+
+.loading-spinner {
   width: 38px;
   height: 38px;
-  margin: -19px 0 0 -19px;
   border: 3px solid #ffffff26;
   border-top-color: var(--media-accent-color, #a8a4ff);
   border-radius: 50%;

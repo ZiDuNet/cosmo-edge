@@ -2,6 +2,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -42,6 +43,7 @@ namespace Model {
         std::string version;
         std::string fileAddr;
         std::string remark;
+        std::string description;
         std::string label;
         int sequenceNumber{0};
         int isDelete{0};
@@ -52,6 +54,15 @@ namespace Model {
         std::string inputDim{"1"};
         int outputCount{1};
         std::string outputDim{"5"};
+        // "local" for packaged models, "cloud" for provider-backed models.
+        std::string source{"local"};
+        std::string providerId;
+        std::string providerName;
+        std::string remoteModel;
+        std::string cloudStatus;
+        int64_t cloudLatencyMs{0};
+        bool hasApiKey{false};
+        bool enabled{true};
         // False for preset (encrypted, device-bound) models. The console uses
         // this to gate export/delete controls; preset configuration remains editable.
         bool isExportable{true};
@@ -322,11 +333,24 @@ namespace Model {
     struct MsgAtomicModel {
         std::string atomicCode;
         std::string atomicName;
+        // Model backend type from config.json (for example yolo26_det,
+        // keypoints, ocr). Exposed so callers can render and validate the
+        // selected model instead of guessing from its name.
+        std::string modelType;
         std::string label;
         std::vector<MsgAtomicModelLabel> labelList;
         std::vector<InferenceInputSize> inputSizes;
         InferenceInputSize defaultInputSize;
         std::vector<MsgAtomicModelBehaviorScore> behaviorScores;
+        std::string source{"local"};
+        std::string providerId;
+        std::string providerName;
+        std::string remoteModel;
+        std::string cloudStatus;
+        int64_t cloudLatencyMs{0};
+        bool multiImage{false};
+        int maxImages{1};
+        bool enabled{true};
         friend void to_json(nlohmann::json& j, const MsgAtomicModel& v);
         friend void from_json(const nlohmann::json& j, MsgAtomicModel& v);
     };

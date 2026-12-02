@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <string>
 
 #include "service/detail/ServiceRegistry.h"
@@ -73,6 +74,27 @@ namespace {
         }
 
         return action.initFps;
+    }
+
+    // Hard ceiling on detector sessions per algorithm. Sessions are not free:
+    // every session owns an ONNX Runtime arena, CUDA context, and worker
+    // threads. Without a cap, transient placement pressure can fan 50 channels
+    // out to ~19 sessions, which wastes VRAM and CPU and leaves some channels
+    // starved. 8 sessions covers 50 channels at 5 fps within the 50 fps budget.
+    size_t MaxDetectorInstances() {
+        static const size_t value = [] {
+            const char* raw = std::getenv("COSMO_AI_DETECTOR_MAX_INSTANCES");
+            if (raw == nullptr || *raw == '\0') {
+                return size_t{8};
+            }
+            char* end     = nullptr;
+            const long v = std::strtol(raw, &end, 10);
+            if (end == raw || *end != '\0' || v < 1 || v > 64) {
+                return size_t{8};
+            }
+            return static_cast<size_t>(v);
+        }();
+        return value;
     }
 }  // namespace
 
@@ -143,6 +165,38 @@ AiDetectorPtr AiDetectMng::GetDetectorForChannel(const std::string& algCode, con
                 inst->ChannelCount(), assigned_before, delta, inst->GetInstanceFpsBudget(), inst->GetInFps());
             return inst;
         }
+    }
+
+    // Rule 3: no existing instance fits. Respect the per-algorithm session
+    // ceiling; past it, place on the least loaded instance instead of growing
+    // the session count further.
+    const size_t max_instances = MaxDetectorInstances();
+    if (algInsts.size() >= max_instances) {
+        auto least = std::min_element(
+            algInsts.begin(), algInsts.end(),
+            [&action](const AiDetectorPtr& lhs, const AiDetectorPtr& rhs) {
+                const bool lhs_match = lhs->GetInputSize() == action.input_size;
+                const bool rhs_match = rhs->GetInputSize() == action.input_size;
+                if (lhs_match != rhs_match) {
+                    return lhs_match;
+                }
+                return lhs->AssignedFps() < rhs->AssignedFps();
+            });
+        if (least != algInsts.end() && (*least)->GetInputSize() == action.input_size) {
+            const size_t index = static_cast<size_t>(std::distance(algInsts.begin(), least));
+            if ((*least)->AddTask(channelId, task, requested_fps)) {
+                applyParams(*least, channelId, task);
+                LOG_WARN(
+                    "[{}] Place {} ch:{} task:{} -> instance-cap {} reached, forcing accept-existing idx:{} "
+                    "chs:{} assignedFps:{} budget:{}",
+                    kTag, algCode, channelId, task, max_instances, index, (*least)->ChannelCount(),
+                    (*least)->AssignedFps(), (*least)->GetInstanceFpsBudget());
+                return *least;
+            }
+        }
+        LOG_WARN("[{}] Channel:{} Task:{} Get {} Inst Failed at instance cap {}", kTag, channelId, task,
+                 algCode, max_instances);
+        return nullptr;
     }
 
     // Rule 3: no existing instance fits → create a new one.

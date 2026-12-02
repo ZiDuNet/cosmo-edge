@@ -18,18 +18,18 @@ namespace LiveStream {
 
     // Stream info for live stream response
     struct LiveStreamInfo {
-        std::string protocol{"rtmp"};
+        std::string protocol;
         std::string url;
         std::string webrtcUrl;
         std::string flvUrl;
         std::string hlsUrl;
-        int keepAliveInterval;
+        int keepAliveInterval{0};
         std::string keepAliveUrl;
-        int port{8081};
-        int httpPort{8080};
-        int rtcApiPort{1985};
-        int portMin{8081};
-        int portMax{8088};
+        int port{0};
+        int httpPort{0};
+        int rtcApiPort{0};
+        int portMin{0};
+        int portMax{0};
         friend void to_json(nlohmann::json& j, const LiveStreamInfo& v);
         friend void from_json(const nlohmann::json& j, LiveStreamInfo& v);
     };

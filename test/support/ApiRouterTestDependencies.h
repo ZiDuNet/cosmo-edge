@@ -66,6 +66,8 @@ struct ApiRouterTestDependencies {
     ScopedServiceOverride<service::ICameraDeviceCrud> cameraDeviceCrud{cameraSvc};
     ScopedServiceOverride<service::ICameraTaskConfig> cameraTaskConfig{cameraSvc};
     ScopedServiceOverride<service::ICameraChannelQuery> cameraChannelQuery{cameraSvc};
+    ScopedServiceOverride<service::ICameraGroupService> cameraGroup{cameraSvc};
+    ScopedServiceOverride<service::ICameraRuntimeStatusService> cameraRuntimeStatus{cameraSvc};
     ScopedServiceOverride<service::ITaskQuery> taskQuery{taskSvc};
     ScopedServiceOverride<service::IModelService> model{modelSvc};
     ScopedServiceOverride<service::IModelQuery> modelQuery{modelSvc};

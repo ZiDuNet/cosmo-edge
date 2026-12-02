@@ -323,6 +323,8 @@ std::vector<std::pair<std::string, cosmo::util::DurationStatInfo>> TaskServiceIm
         {cosmo::BATaskAlarm_Code, "Alarm"},
         {cosmo::BATaskFaceAlarm_Code, "FaceAlarm"},
         {cosmo::BATaskCollect_Code, "Collect"},
+        {cosmo::BATaskPatrolOutput_Code, "PatrolOutput"},
+        {cosmo::BATaskSampleCollect_Code, "SampleCollect"},
         {cosmo::BAAreaAlarm_Code, "AreaAlarm"},
         {cosmo::BAFaceLogic_Code, "FaceLogic"},
         {cosmo::BAFriendDistance_Code, "FriendDist"},

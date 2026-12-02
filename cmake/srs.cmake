@@ -1,5 +1,15 @@
 set(SRS_ORIGINAL_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/3rd/srs-6.0-r0/trunk)
-set(SRS_SOURCE_DIR ${CMAKE_BINARY_DIR}/srs_source)
+# SRS's own configure/ffmpeg scripts pass paths through tools that mangle
+# non-ASCII bytes, which breaks pkg-config include paths when the workspace
+# lives under a non-ASCII directory (for example a Chinese desktop path).
+# Keep the private source copy on an ASCII-only path in that case.
+set(SRS_BUILD_ROOT "${CMAKE_BINARY_DIR}")
+if(NOT SRS_BUILD_ROOT MATCHES "^[ -~]+$")
+    string(MD5 _srs_ascii_hash "${CMAKE_BINARY_DIR}")
+    set(SRS_BUILD_ROOT "/tmp/cosmo-srs-${_srs_ascii_hash}")
+    message(STATUS "SRS: non-ASCII build path, using ${SRS_BUILD_ROOT}")
+endif()
+set(SRS_SOURCE_DIR ${SRS_BUILD_ROOT}/srs_source)
 set(SRS_INSTALL_DIR ${THIRDPARTY_INSTALL_PREFIX}/srs)
 set(SRS_DOWNLOAD_COMMAND
     ${CMAKE_COMMAND} -E rm -rf <SOURCE_DIR>
@@ -34,6 +44,20 @@ endif()
 # SRS does not reliably support true out-of-source builds (internal scripts use
 # relative paths). Keeping the copy outside 3rd/ also lets us apply compatibility
 # patches without modifying vendored sources.
+option(COSMO_REBUILD_SRS
+    "Rebuild the bundled SRS even when an installed binary already exists" OFF)
+
+set(SRS_PREBUILT_BINARY "")
+if(EXISTS "${SRS_INSTALL_DIR}/objs/srs")
+    set(SRS_PREBUILT_BINARY "${SRS_INSTALL_DIR}/objs/srs")
+elseif(EXISTS "${SRS_INSTALL_DIR}/bin/srs")
+    set(SRS_PREBUILT_BINARY "${SRS_INSTALL_DIR}/bin/srs")
+endif()
+
+if(NOT COSMO_REBUILD_SRS AND SRS_PREBUILT_BINARY)
+    message(STATUS "SRS: reusing installed binary ${SRS_PREBUILT_BINARY}")
+    add_custom_target(srs_external)
+else()
 ExternalProject_Add(
     srs_external
 
@@ -80,11 +104,16 @@ ExternalProject_Add(
 ExternalProject_Add_StepDependencies(srs_external patch
     "${SRS_GB28181_PATCH_MANIFEST}"
     ${SRS_GB28181_PATCH_SCRIPTS})
+endif()
 
 add_dependencies(third_build srs_external)
 
 # Install SRS binary
-install(PROGRAMS ${SRS_SOURCE_DIR}/objs/srs DESTINATION bin)
+if(EXISTS "${SRS_SOURCE_DIR}/objs/srs")
+    install(PROGRAMS ${SRS_SOURCE_DIR}/objs/srs DESTINATION bin)
+elseif(SRS_PREBUILT_BINARY)
+    install(PROGRAMS ${SRS_PREBUILT_BINARY} DESTINATION bin RENAME srs)
+endif()
 
 # Install a runtime template so SRS logs and its PID follow the package-specific
 # mutable data root and any explicit COSMO_DATA_DIR override.

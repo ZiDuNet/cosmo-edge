@@ -12,8 +12,10 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <vector>
 
+#include "service/event/impl/ZlmWsRelay.h"
 #include "service/event/IEventNotifier.h"
 
 // Forward-declare uWebSockets types to keep header lightweight.
@@ -70,10 +72,20 @@ private:
     void CloseWebSocketServerOnLoop();
     bool HasWebSocketConnect(std::string_view url);
 
+    struct WsRelayState {
+        uWS::WebSocket<false, true>* ws{nullptr};
+        bool closed{false};
+    };
+    struct WsRelayEntry {
+        std::shared_ptr<WsRelayState> state;
+        std::shared_ptr<ZlmWsRelay> relay;
+    };
+
     // All uWebSockets objects and connection pointers are accessed on loop_'s thread.
     std::unique_ptr<uWS::TemplatedApp<false>> http_app_;
     us_listen_socket_t* http_socket_{nullptr};
     std::map<std::string, std::vector<uWS::WebSocket<false, true>*>, std::less<>> ws_connections_;
+    std::unordered_map<uWS::WebSocket<false, true>*, WsRelayEntry> ws_relays_;
     size_t ws_connection_count_{0};
 
     std::mutex server_mtx_;

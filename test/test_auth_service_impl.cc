@@ -97,7 +97,7 @@ TEST_CASE("AuthServiceImpl: Token validation", "[auth-service]") {
     }
 }
 
-TEST_CASE("AuthServiceImpl: Sessions are process local", "[auth-service]") {
+TEST_CASE("AuthServiceImpl: Sessions survive restart", "[auth-service]") {
     IsolatedAuthEnv env;
     AuthServiceImpl first_instance;
 
@@ -112,8 +112,15 @@ TEST_CASE("AuthServiceImpl: Sessions are process local", "[auth-service]") {
     REQUIRE(persisted.contains("userPasswd"));
     REQUIRE_FALSE(persisted.contains("token"));
 
+    std::ifstream sessions_file(env.tmpDir + "/conf/authSessions.json");
+    REQUIRE(sessions_file.is_open());
+    nlohmann::json persisted_sessions;
+    sessions_file >> persisted_sessions;
+    REQUIRE(persisted_sessions.contains("sessions"));
+    REQUIRE_FALSE(persisted_sessions["sessions"].empty());
+
     AuthServiceImpl restarted_instance;
-    REQUIRE_FALSE(restarted_instance.IsValidToken(token));
+    REQUIRE(restarted_instance.IsValidToken(token));
 }
 
 TEST_CASE("AuthServiceImpl: Legacy persisted sessions are discarded", "[auth-service]") {

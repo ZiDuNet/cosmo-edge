@@ -41,6 +41,7 @@ namespace media {
 
         int64_t frame_pts_{0};
         bool closed_{true};
+        bool chroma_logged_{false};
     };
 
 }  // namespace media

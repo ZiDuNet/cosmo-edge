@@ -70,7 +70,15 @@
             {{ returnBaseInfo(scope.row.property, 'matchLibName') }}
           </template>
         </el-table-column>
-        <el-table-column :label="t('event.similarity')" min-width="110">
+        <el-table-column :label="t('event.cosineSimilarity')" min-width="120">
+          <template #default="scope">
+            <span
+              v-if="returnBaseInfo(scope.row.property, 'similarity') && returnBaseInfo(scope.row.property, 'similarity') != '-1'">
+              {{ formatSimilarity(returnBaseInfo(scope.row.property, 'similarity')) }}
+            </span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('event.matchScore')" min-width="110">
           <template #default="scope">
             <span
               v-if="returnBaseInfo(scope.row.property, 'matchDegree') && returnBaseInfo(scope.row.property, 'matchDegree') != '-1'">

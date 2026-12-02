@@ -52,6 +52,16 @@ struct LiveStreamDependencies {
 
 }  // namespace
 
+TEST_CASE("LiveStreamServiceImpl treats a just-closed demux channel as starting",
+          "[live-stream][startup]") {
+    CHECK(IsLiveStreamChannelStarting(cosmo::util::ErrorEnum::DemuxStreamClosed));
+    CHECK(IsLiveStreamChannelStarting(cosmo::util::ErrorEnum::DemuxStreamStart));
+    CHECK(IsLiveStreamChannelStarting(cosmo::util::ErrorEnum::DemuxNoData));
+    CHECK_FALSE(IsLiveStreamChannelStarting(cosmo::util::ErrorEnum::DemuxOpenStreamFail));
+    CHECK_FALSE(IsLiveStreamChannelStarting(cosmo::util::ErrorEnum::CameraNotOnline));
+    CHECK_FALSE(IsLiveStreamChannelStarting(cosmo::util::ErrorEnum::SysErr));
+}
+
 TEST_CASE("StreamViewer construction failure releases preview timing registration",
           "[live-stream][preview][metrics][lifecycle]") {
     LiveStreamDependencies mocks;

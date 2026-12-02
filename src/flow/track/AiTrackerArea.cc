@@ -318,6 +318,10 @@ void AiTracker::CpBreakLineStatusToData(AlgDataPtr algData) {
         for (auto& linestatus : target.areaSign.lines) {
             auto& targetLineData = idData.line_datas[linestatus.area_id];
             linestatus.status    = targetLineData.break_line_type;
+            // Crossing is an edge event. Deliver it once, otherwise a target
+            // that stays on the far side of the line is counted again on every
+            // frame by the downstream pass-flow rule.
+            targetLineData.break_line_type = TargetBreakLineType::kNone;
         }
     }
 }

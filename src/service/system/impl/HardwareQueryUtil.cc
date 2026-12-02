@@ -353,6 +353,55 @@ int64_t HardwareQueryUtil::QueryAvailableGpuMemoryMB() {
 //  Network interface queries
 // ============================================================
 
+NetworkTrafficTotals HardwareQueryUtil::QueryNetworkTrafficTotals() {
+    NetworkTrafficTotals totals;
+    std::ifstream input("/proc/net/dev");
+    if (!input.is_open()) {
+        return totals;
+    }
+
+    std::string line;
+    bool header_done = false;
+    while (std::getline(input, line)) {
+        const auto colon = line.find(':');
+        if (colon == std::string::npos) {
+            // Two header lines do not contain an interface separator.
+            header_done = true;
+            continue;
+        }
+        if (!header_done) {
+            header_done = true;
+        }
+
+        std::string name = line.substr(0, colon);
+        name.erase(std::remove_if(name.begin(), name.end(),
+                                  [](unsigned char ch) { return std::isspace(ch) != 0; }),
+                   name.end());
+        if (name.empty() || name == "lo") {
+            continue;
+        }
+
+        std::istringstream fields(line.substr(colon + 1));
+        uint64_t rx_bytes = 0;
+        uint64_t tx_bytes = 0;
+        uint64_t ignored  = 0;
+        if (!(fields >> rx_bytes)) {
+            continue;
+        }
+        for (int i = 0; i < 7; ++i) {
+            if (!(fields >> ignored)) {
+                break;
+            }
+        }
+        if (!(fields >> tx_bytes)) {
+            continue;
+        }
+        totals.rxBytes += rx_bytes;
+        totals.txBytes += tx_bytes;
+    }
+    return totals;
+}
+
 std::string HardwareQueryUtil::QueryPrimaryMac() {
     char errbuf[PCAP_ERRBUF_SIZE] = {};
     pcap_if_t* alldevs            = nullptr;

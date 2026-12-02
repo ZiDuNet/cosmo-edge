@@ -60,16 +60,27 @@ void to_json(nlohmann::json& j, const MsgAtomicModelBehaviorScore& v) {
 void from_json(const nlohmann::json& j, MsgAtomicModel& v) {
     JSON_OPT(j, v, atomicCode);
     JSON_OPT(j, v, atomicName);
+    JSON_OPT(j, v, modelType);
     JSON_OPT(j, v, label);
     JSON_OPT(j, v, labelList);
     JSON_OPT(j, v, inputSizes);
     JSON_OPT(j, v, defaultInputSize);
     JSON_OPT(j, v, behaviorScores);
+    JSON_OPT(j, v, source);
+    JSON_OPT(j, v, providerId);
+    JSON_OPT(j, v, providerName);
+    JSON_OPT(j, v, remoteModel);
+    JSON_OPT(j, v, cloudStatus);
+    JSON_OPT(j, v, cloudLatencyMs);
+    JSON_OPT(j, v, multiImage);
+    JSON_OPT(j, v, maxImages);
+    JSON_OPT(j, v, enabled);
 }
 
 void to_json(nlohmann::json& j, const MsgAtomicModel& v) {
     j["atomicCode"] = v.atomicCode;
     j["atomicName"] = v.atomicName;
+    j["modelType"]  = v.modelType;
     j["label"]      = v.label;
     j["labelList"]  = v.labelList;
     if (!v.inputSizes.empty()) {
@@ -78,6 +89,17 @@ void to_json(nlohmann::json& j, const MsgAtomicModel& v) {
     }
     if (!v.behaviorScores.empty())
         j["behaviorScores"] = v.behaviorScores;
+    j["source"] = v.source;
+    if (v.source == "cloud") {
+        j["providerId"]     = v.providerId;
+        j["providerName"]   = v.providerName;
+        j["remoteModel"]    = v.remoteModel;
+        j["cloudStatus"]    = v.cloudStatus;
+        j["cloudLatencyMs"] = v.cloudLatencyMs;
+        j["multiImage"]     = v.multiImage;
+        j["maxImages"]      = v.maxImages;
+        j["enabled"]        = v.enabled;
+    }
 }
 
 void from_json(const nlohmann::json& j, MsgListSend::ResData& v) {

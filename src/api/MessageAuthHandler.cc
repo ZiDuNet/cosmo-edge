@@ -26,6 +26,7 @@ Auth::MsgDoLoginSend MessageAuthHandler::Handle(Auth::MsgDoLoginRecv&& data,
     // password ("admin") is still in use.
     if (!ret.first.empty()) {
         retData.resData.passwordChangeRequired = auth_svc_.IsDefaultPassword();
+        retData.resData.role                   = auth_svc_.RoleOf(data.account);
     }
 
     return retData;

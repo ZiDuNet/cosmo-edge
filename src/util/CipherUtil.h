@@ -29,6 +29,8 @@ std::string Sha1(const std::string& input);
 std::string GenerateSignature(const std::string& access_key, const std::string& timestamp,
                               const std::string& noise, const std::string& secret_key);
 
+std::string HmacSha256Base64(const std::string& message, const std::string& key);
+
 std::string DecAesEcbPadding(const std::string& dec_str, const std::string& key, const std::string& iv);
 
 }  // namespace cosmo::util

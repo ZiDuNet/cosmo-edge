@@ -214,8 +214,23 @@ TEST_CASE("CameraServiceImpl basic task operations", "[CameraServiceImpl]") {
     }
 
     SECTION("DeleteTask for non-existent") {
+        const auto task_list_path = CameraConfigRoot() / fx.cameraId / "taskList.json";
+        std::error_code error;
+        std::filesystem::create_directories(task_list_path.parent_path(), error);
+        REQUIRE_FALSE(error);
+        std::ofstream stale(task_list_path);
+        REQUIRE(stale.is_open());
+        stale << R"([{"algorithmCode":"stale_alg","scheduleId":"default_sched","switch":true}])";
+        stale.close();
+
         auto ret = fx.svc.DeleteTask(fx.cameraId, "non_existent");
         REQUIRE(ret == util::ErrorEnum::TaskNotExist);
+
+        std::ifstream persisted(task_list_path);
+        REQUIRE(persisted.is_open());
+        nlohmann::json rows = nlohmann::json::parse(persisted, nullptr, false);
+        REQUIRE(rows.is_array());
+        CHECK(rows.empty());
     }
 }
 

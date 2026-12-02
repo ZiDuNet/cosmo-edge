@@ -36,36 +36,36 @@ cosmo::ActionNode MakeVideoQualityAction() {
 
 }  // namespace
 
-TEST_CASE("AiVideoQuality reports unsupported without an analyser backend", "[video-quality][unsupported]") {
+TEST_CASE("AiVideoQuality degrades to a successful pass-through", "[video-quality][unsupported]") {
     auto action = MakeVideoQualityAction();
     TestableAiVideoQuality video_quality("video-quality-task", action);
 
-    CHECK_FALSE(video_quality.AiSdkInit());
-    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::NotImplement);
+    CHECK(video_quality.AiSdkInit());
+    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::Success);
 
-    CHECK_FALSE(video_quality.AiSdkInit());
-    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::NotImplement);
+    CHECK(video_quality.AiSdkInit());
+    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::Success);
 }
 
-TEST_CASE("AiVideoQuality unsupported lifecycle remains restartable",
+TEST_CASE("AiVideoQuality pass-through lifecycle remains restartable",
           "[video-quality][unsupported][lifecycle]") {
     auto action = MakeVideoQualityAction();
     TestableAiVideoQuality video_quality("video-quality-task", action);
 
     REQUIRE(video_quality.Start());
-    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::NotImplement);
+    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::Success);
     std::vector<cosmo::AlgActionDataQueueStatus> statuses;
     video_quality.QueueStatus(statuses);
     REQUIRE(statuses.size() == 1);
-    CHECK(statuses.front().actionStatus == cosmo::util::ErrorEnum::NotImplement);
+    CHECK(statuses.front().actionStatus == cosmo::util::ErrorEnum::Success);
     video_quality.Stop();
 
     REQUIRE(video_quality.Start());
-    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::NotImplement);
+    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::Success);
     video_quality.Stop();
 }
 
-TEST_CASE("AiVideoQuality drops input without publishing a synthetic result",
+TEST_CASE("AiVideoQuality forwards input without fabricating an analysis result",
           "[video-quality][unsupported][fail-closed]") {
     auto action = MakeVideoQualityAction();
     TestableAiVideoQuality video_quality("video-quality-task", action);
@@ -102,8 +102,12 @@ TEST_CASE("AiVideoQuality drops input without publishing a synthetic result",
     input->chanDataDec.reportTimeStamp = 1000;
     video_quality.HandFrame(input);
 
-    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::NotImplement);
-    CHECK(downstream.que->RestSize() == 0);
+    CHECK(video_quality.Status() == cosmo::util::ErrorEnum::Success);
+    CHECK(downstream.que->RestSize() == 1);
+    auto forwarded = downstream.que->Pop();
+    REQUIRE(forwarded);
+    CHECK(forwarded->chanDataDec.frame == frame);
+    forwarded.reset();
     CHECK_FALSE(input->bHaveClassify);
     CHECK(input->dataType == cosmo::AlgDataType::ChannelDataDec);
     CHECK(input->taskResults.empty());
@@ -129,6 +133,6 @@ TEST_CASE("AiVideoQuality manager preserves unsupported action lifecycle",
     const auto second = manager.GetInst("video-quality-task", action);
     REQUIRE(first);
     CHECK(first == second);
-    CHECK_FALSE(first->AiSdkInit());
+    CHECK(first->AiSdkInit());
     CHECK(manager.DeleteInst(first, "video-quality-task"));
 }

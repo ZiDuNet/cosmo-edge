@@ -5,6 +5,7 @@
 
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "util/ErrorCode.h"
 
@@ -48,6 +49,52 @@ public:
         // Production AuthServiceImpl overrides this with the account username.
         principal = token;
         return true;
+    }
+
+    /// Resolve a token to both its stable account identity and its role.
+    /// Implementations that do not model roles keep the historical behaviour
+    /// (authenticated accounts are administrators).
+    virtual bool ResolveSession(const std::string& token, std::string& principal, std::string& role) {
+        role.clear();
+        if (!ResolvePrincipal(token, principal)) {
+            return false;
+        }
+        role = "admin";
+        return true;
+    }
+
+    /// Return the role assigned to an account. Unknown accounts are reported
+    /// as read-only rather than implicitly privileged.
+    virtual std::string RoleOf(const std::string& user) const {
+        (void)user;
+        return "admin";
+    }
+
+    struct UserInfo {
+        std::string user;
+        std::string role;
+    };
+
+    /// List managed accounts. The default implementation exposes no account
+    /// management, preserving compatibility with lightweight test doubles.
+    virtual std::vector<UserInfo> ListUsers() const {
+        return {};
+    }
+
+    /// Create or update an account. An empty password hash keeps the existing
+    /// password. Only the `admin`, `operator`, and `readonly` roles are valid.
+    virtual cosmo::util::ErrorEnum UpsertUser(const std::string& user, const std::string& passwdMd5,
+                                              const std::string& role) {
+        (void)user;
+        (void)passwdMd5;
+        (void)role;
+        return cosmo::util::ErrorEnum::OperationNotSupport;
+    }
+
+    /// Delete an account. Refuses to remove the last administrator.
+    virtual cosmo::util::ErrorEnum DeleteUser(const std::string& user) {
+        (void)user;
+        return cosmo::util::ErrorEnum::OperationNotSupport;
     }
 
     /// Check whether any user account still uses the factory-default password.

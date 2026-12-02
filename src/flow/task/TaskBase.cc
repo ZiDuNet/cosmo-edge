@@ -2,6 +2,8 @@
 
 #include "flow/task/TaskBase.h"
 
+#include "flow/logical/FilterLabelReconcile.h"
+#include "flow/task/RealtimeWorkflowAdapter.h"
 #include "util/Keys.h"
 #include "util/Log.h"
 #include "util/UuidUtil.h"
@@ -30,11 +32,20 @@ static ActionHandler MakeHandler(MngT& mng) {
 }
 
 void TaskBase::RegisterActionHandlers() {
+    auto resolve_atomic_code = [](ActionNode& action) {
+        if (action.atomicCode.empty() && !action.atomAlgName.empty()) {
+            action.atomicCode = action.atomAlgName;
+        }
+        return action.atomicCode;
+    };
+
     // --- AA (Atomic Algorithm) Actions ---
 
     // Detection (special: requires algCode + channelId)
     action_handlers_[AADetect_Code] = {
-        [this](const std::string& chId, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
+        [this, resolve_atomic_code](const std::string& chId, const std::string& tId,
+                                   ActionNode& action) -> AlgActionBasePtr {
+            resolve_atomic_code(action);
             return detect_mng_.GetDetectorForChannel(action.atomAlgName, chId, tId, action);
         },
         [this](AlgActionBasePtr inst, const std::string& chId, const std::string& tId) -> bool {
@@ -43,9 +54,9 @@ void TaskBase::RegisterActionHandlers() {
 
     // Dino detection visual large model (similar to detection: algCode + channelId + taskId)
     action_handlers_[DADinoDetect_Code] = {
-        [this](const std::string& chId, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
-            return dino_detect_mng_.GetInst(
-                action.atomicCode.empty() ? action.atomAlgName : action.atomicCode, chId, tId, action);
+        [this, resolve_atomic_code](const std::string& chId, const std::string& tId,
+                                   ActionNode& action) -> AlgActionBasePtr {
+            return dino_detect_mng_.GetInst(resolve_atomic_code(action), chId, tId, action);
         },
         [this](AlgActionBasePtr inst, const std::string& chId, const std::string& tId) -> bool {
             return dino_detect_mng_.DeleteInst(std::dynamic_pointer_cast<DinoDetector>(inst), chId, tId);
@@ -53,9 +64,9 @@ void TaskBase::RegisterActionHandlers() {
 
     // Qwen3VL visual language large model (similar to Dino: algCode + channelId + taskId)
     action_handlers_[DAQwen3VL_Code] = {
-        [this](const std::string& chId, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
-            return qwen3_vl_mng_.GetInst(action.atomicCode.empty() ? action.atomAlgName : action.atomicCode,
-                                         chId, tId, action);
+        [this, resolve_atomic_code](const std::string& chId, const std::string& tId,
+                                   ActionNode& action) -> AlgActionBasePtr {
+            return qwen3_vl_mng_.GetInst(resolve_atomic_code(action), chId, tId, action);
         },
         [this](AlgActionBasePtr inst, const std::string& chId, const std::string& tId) -> bool {
             return qwen3_vl_mng_.DeleteInst(std::dynamic_pointer_cast<Qwen3VLWorker>(inst), chId, tId);
@@ -63,9 +74,9 @@ void TaskBase::RegisterActionHandlers() {
 
     // Sam2 segmentation large model (similar to Dino: algCode + channelId + taskId)
     action_handlers_[DASam2Segment_Code] = {
-        [this](const std::string& chId, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
-            return sam2_segment_mng_.GetInst(
-                action.atomicCode.empty() ? action.atomAlgName : action.atomicCode, chId, tId, action);
+        [this, resolve_atomic_code](const std::string& chId, const std::string& tId,
+                                   ActionNode& action) -> AlgActionBasePtr {
+            return sam2_segment_mng_.GetInst(resolve_atomic_code(action), chId, tId, action);
         },
         [this](AlgActionBasePtr inst, const std::string& chId, const std::string& tId) -> bool {
             return sam2_segment_mng_.DeleteInst(std::dynamic_pointer_cast<Sam2Segmenter>(inst), chId, tId);
@@ -125,6 +136,12 @@ void TaskBase::RegisterActionHandlers() {
             return task_alarm_mng_.DeleteInst(std::dynamic_pointer_cast<TaskAlarm>(inst));
         }};
 
+    // Patrol / annotation output terminals (non-alarm sinks)
+    action_handlers_[BATaskPatrolOutput_Code] =
+        MakeHandler<TaskOutputMng, TaskOutput>(task_output_mng_);
+    action_handlers_[BATaskSampleCollect_Code] =
+        MakeHandler<TaskOutputMng, TaskOutput>(task_output_mng_);
+
     // Face snapshot logic
     action_handlers_[BAFaceLogic_Code] = {
         [this](const std::string&, const std::string& tId, ActionNode& action) -> AlgActionBasePtr {
@@ -181,12 +198,29 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
     task->channelId   = channelId;
     task->channelName = channelName;
     task->taskId      = taskId;
-    task->action_alg  = actionAlg;
+    // Resolve stale filter labels on a task-private copy. The cached algorithm
+    // is shared by concurrent channels and must remain immutable here.
+    auto resolved_alg = std::make_shared<ActionAlg>(*actionAlg);
+    std::string workflow_error;
+    if (!AdaptPictureWorkflowForRealtime(*resolved_alg, workflow_error)) {
+        LOG_WARN("[{}-{} Create {}] Workflow adaptation failed: {}", channelId, taskId,
+                 actionAlg->algorithmName, workflow_error);
+        return nullptr;
+    }
+    ReconcileFilterLabels(*resolved_alg, channelId + "/" + taskId);
+    task->action_alg = resolved_alg;
 
     bool bHaveChanelAction = false;
-    for (auto actionNode : actionAlg->workFlow) {
+    for (auto actionNode : resolved_alg->workFlow) {
         TaskAction ta;
         for (auto& actionKeyParam : actionNode.configObject.params) {
+            if (actionKeyParam.key.ToString() == "atomicCode" &&
+                !actionKeyParam.value.ToString().empty()) {
+                actionNode.atomicCode = actionKeyParam.value.ToString();
+                if (actionNode.atomAlgName.empty()) {
+                    actionNode.atomAlgName = actionNode.atomicCode;
+                }
+            }
             auto keys = util::Split(actionKeyParam.key.ToRefString(), ".");
             actionKeyParam.keys.assign(keys.begin(), keys.end());
         }
@@ -206,14 +240,19 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
         } else {
             LOG_WARN("[{}-{} Create {}] Action: {}-{} Not Support", channelId, taskId,
                      actionAlg->algorithmName, actionNode.actionId, actionNode.actionName);
+            (void)TaskDelete(task);
             return nullptr;
         }
 
         LOG_INFO("[{}-{} Create {}] Action Add: {} ", channelId, taskId, actionAlg->algorithmName,
                  ta.action.actionId);
-        if (ta.actionInst) {
-            ta.actionInst->RegisterTaskContext(taskId, actionAlg, ta.action);
+        if (!ta.actionInst) {
+            LOG_WARN("[{}-{} Create {}] Action: {}-{} initialization failed", channelId, taskId,
+                     actionAlg->algorithmName, actionNode.actionId, actionNode.actionName);
+            (void)TaskDelete(task);
+            return nullptr;
         }
+        ta.actionInst->RegisterTaskContext(taskId, resolved_alg, ta.action);
         task->actions.push_back(ta);
     }
 
@@ -223,6 +262,12 @@ TaskElementPtr TaskBase::TaskCreate(const std::string& channelId, const std::str
         ta.action.actionId   = BAStreamChannel_Code;
         ta.action.actionName = BAStreamChannel_Name;
         auto channelInst     = channel_mng_.GetInst(channelId, taskId, ta.action);
+        if (!channelInst) {
+            LOG_WARN("[{}-{} Create {}] Channel action initialization failed", channelId, taskId,
+                     actionAlg->algorithmName);
+            (void)TaskDelete(task);
+            return nullptr;
+        }
         ta.actionInst        = channelInst;
         task->actions.push_back(ta);
     }

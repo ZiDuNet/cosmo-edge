@@ -64,8 +64,15 @@
             <span class="info-item-content">{{ recognitionData.matchLibName }}</span>
           </div>
 
+          <div class="info-item" v-if="recognitionData.similarity && recognitionData.similarity != '-1'">
+            <span class="info-item-title">{{ t('event.cosineSimilarity') }}{{ localeColon }}</span>
+            <span class="info-item-content">
+              {{ formatSimilarity(recognitionData.similarity) }}
+            </span>
+          </div>
+
           <div class="info-item" v-if="recognitionData.matchDegree && recognitionData.matchDegree != '-1'">
-            <span class="info-item-title">{{ t('event.similarity') }}{{ localeColon }}</span>
+            <span class="info-item-title">{{ t('event.matchScore') }}{{ localeColon }}</span>
             <span class="info-item-content">
               {{ formatSimilarity(recognitionData.matchDegree) }}
             </span>

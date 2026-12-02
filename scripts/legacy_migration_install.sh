@@ -412,8 +412,15 @@ sync
 log_policy commit
 log_policy_pending=0
 trap - EXIT HUP INT TERM
-if ! rm -rf -- "$backup_root"; then
-    log "WARNING: previous application backup could not be removed: ${backup_root}"
+rollback_root="${active_parent}/cosmo-rollback"
+if [ -d "$backup_root" ]; then
+    rm -rf -- "$rollback_root"
+    if mv -- "$backup_root" "$rollback_root"; then
+        log "Previous application preserved for rollback at ${rollback_root}"
+    else
+        log "WARNING: previous application could not be preserved for rollback"
+        rm -rf -- "$backup_root" || true
+    fi
 fi
 log "Install files Done"
 log "systemd service [cosmo] installed and enabled"

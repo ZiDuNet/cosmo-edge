@@ -24,11 +24,13 @@ struct AlgDataTask {
     std::shared_ptr<AlgDataQueue<AlgDataPtr>> que;  // Channel multiplexing. E.g., tripwire and intrusion
                                                     // obtain the same detector, but different tasks
     std::vector<AlgTaskUnit> tasks;
+    util::FpsCtrl fps_gate;  // Per-task-group interval gate, independent of measured source FPS.
 };
 
 struct AlgFrameDistributionPlan {
     std::vector<std::shared_ptr<AlgDataQueue<AlgDataPtr>>> queues;
     bool native_inference_eligible{false};
+    bool requires_host_frame{false};
 
     [[nodiscard]] bool Empty() const {
         return queues.empty();
@@ -85,7 +87,6 @@ public:
         data_index_ = 0;
         in_fps_     = 0.0;
         input_fps_calc_.Reset();
-        out_fps_ctl_.ChangeFps(0.0f, 0.0f);
     }
 
     std::vector<AlgDataTask> GetBindTasks();
@@ -114,9 +115,6 @@ private:
     // Update maximum frame rate when deleting a node; auto-update when adding a node if new fps is larger
     void UpdateMaxFps();
 
-    // Update the input frame rate of the control frame rate template
-    void UpdateCtrlFps();
-
     void UpdateTaskMaxFps(AlgDataTask& taskUnit);
 
 private:
@@ -126,7 +124,6 @@ private:
     float in_fps_{0.0};             // Actual frame rate sent to this distribution template
     size_t data_index_{0};          // Actual frame sequence sent to this distribution template
     util::FpsCalc input_fps_calc_;  // Input FPS calculator
-    util::FpsCtrl out_fps_ctl_;     // Task frame rate control template
     int sign_{0};  // +1 for both queue registration and unregistration to mark changes in registrants
     std::vector<AlgDataTask> tasks_;
 };

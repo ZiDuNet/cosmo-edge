@@ -54,6 +54,9 @@
               </div>
             </div>
           </el-tab-pane>
+          <el-tab-pane :label="t('notificationSettings.title')" name="notification">
+            <NotificationSettings />
+          </el-tab-pane>
         </el-tabs>
       </div>
       <div v-else>
@@ -85,10 +88,11 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed, watch, onMounted, getCurrentInstance } from 'vue'
+import { ref, reactive, computed, watch, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
 import { ElLoading } from 'element-plus'
 import { currentLocale, t, localeColon } from '@/i18n'
 import { isValidMqttPort } from '@/utils/networkPortValidation'
+import NotificationSettings from './NotificationSettings.vue'
 
 const { proxy } = getCurrentInstance()
 
@@ -116,7 +120,11 @@ const mqttFormData = reactive({
   switch: false,
   url: '',
   port: '',
-  status: false
+  status: false,
+  authMode: 0,
+  clientId: '',
+  userName: '',
+  passwd: ''
 })
 
 /**
@@ -263,6 +271,10 @@ const queryMqttAdapterParam = () => {
     mqttFormData.url = resData.url
     mqttFormData.port = resData.port
     mqttFormData.status = resData.status
+    mqttFormData.authMode = resData.authMode ?? 0
+    mqttFormData.clientId = resData.clientId || ''
+    mqttFormData.userName = resData.userName || ''
+    mqttFormData.passwd = resData.passwd || ''
   })
 }
 
@@ -274,6 +286,18 @@ const queryIotNetworkParam = () => {
     netFormData.httpUrl = resData.httpUrl
     netFormData.status = resData.status
   })
+}
+
+const refreshConnectionStatus = () => {
+  if (runMode.value === 0) {
+    proxy.$API.queryMqttAdapterParam({}).then((res) => {
+      mqttFormData.status = Boolean(res?.resData?.status)
+    }).catch(() => {})
+  } else {
+    proxy.$API.queryIotNetworkParam({}).then((res) => {
+      netFormData.status = Boolean(res?.resData?.status)
+    }).catch(() => {})
+  }
 }
 
 const handleSwitchChange = (type) => {
@@ -306,7 +330,11 @@ const submitFormMqtt = () => {
       const params = {
         switch: mqttFormData.switch,
         url: mqttFormData.url,
-        port: Number(mqttFormData.port)
+        port: Number(mqttFormData.port),
+        authMode: Number(mqttFormData.authMode) || 0,
+        clientId: mqttFormData.clientId,
+        userName: mqttFormData.userName,
+        passwd: mqttFormData.passwd
       }
       proxy.$API.setMqttAdapterParam(params).then(() => {
         proxy.$message.success(t('common.operationSucceeded'))
@@ -366,12 +394,23 @@ const resetClick = () => {
 }
 
 // Lifecycle
+let statusTimer = null
+
 onMounted(() => {
   if (runMode.value === 0) {
     queryHttpInterfaceParam()
     queryMqttAdapterParam()
+    statusTimer = setInterval(refreshConnectionStatus, 5000)
   } else {
     queryIotNetworkParam()
+    statusTimer = setInterval(refreshConnectionStatus, 5000)
+  }
+})
+
+onBeforeUnmount(() => {
+  if (statusTimer) {
+    clearInterval(statusTimer)
+    statusTimer = null
   }
 })
 </script>

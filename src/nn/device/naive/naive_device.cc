@@ -78,5 +78,13 @@ Status NaiveDevice::CopyFromDevice(BlobHandle* dst, const BlobHandle* src, BlobD
 }
 
 TypeDeviceRegister<NaiveDevice> g_naive_device_register(DEVICE_NAIVE);
+// Accelerator backends consume/produce host buffers in this generation of the
+// runtime registry: ONNX Runtime and OpenVINO copy to the device internally.
+TypeDeviceRegister<NaiveDevice> g_cuda_naive_device_register(DEVICE_CUDA);
+TypeDeviceRegister<NaiveDevice> g_tensorrt_naive_device_register(DEVICE_TENSORRT);
+TypeDeviceRegister<NaiveDevice> g_rocm_naive_device_register(DEVICE_ROCM);
+TypeDeviceRegister<NaiveDevice> g_migraphx_naive_device_register(DEVICE_MIGRAPHX);
+TypeDeviceRegister<NaiveDevice> g_vitisai_naive_device_register(DEVICE_VITISAI);
+TypeDeviceRegister<NaiveDevice> g_openvino_naive_device_register(DEVICE_OPENVINO);
 
 }  // namespace cosmo::nn

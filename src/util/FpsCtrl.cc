@@ -2,6 +2,7 @@
 
 #include "util/FpsCtrl.h"
 
+#include <algorithm>
 #include <cmath>
 
 #include "util/Log.h"
@@ -19,6 +20,7 @@ void FpsCtrl::ChangeFps(float real_fps, float ctrl_fps) {
 
     i_real_fps_ = static_cast<int64_t>(std::round(real_fps_ * kFpsMultiCount));
     i_ctrl_fps_ = static_cast<int64_t>(std::round(ctrl_fps_ * kFpsMultiCount));
+    tokens_     = kTokenCapacity;
 }
 
 bool FpsCtrl::IsFilter(size_t frame_index) const {
@@ -43,42 +45,39 @@ bool FpsCtrl::IsFilter(size_t frame_index) const {
 
 bool FpsCtrl::IsFilter(size_t frame_index, float ctrl_fps,
                        std::chrono::steady_clock::time_point frame_time_point) {
-    int64_t i_ctrl_fps = static_cast<int64_t>(std::round(ctrl_fps * kFpsMultiCount));
+    static_cast<void>(frame_index);
+    if ((ctrl_fps <= 0.0f) || (static_cast<double>(ctrl_fps) >= media::kFpsCtrlMaxFps)) {
+        return false;
+    }
 
+    // This overload is used on live sources where the measured source FPS is
+    // either still unknown or unstable.  A plain interval gate rejects any
+    // frame that arrives a few milliseconds early, which systematically
+    // starves a 4.8 FPS upstream that is nominally configured for 5 FPS
+    // (observed: alternating 2.1 / 4.8 FPS channels on one detector).
+    // A token bucket keeps the long-run ceiling at ctrl_fps while absorbing
+    // that jitter, so an upstream already at or below the target passes
+    // every frame.
     if (!first_frame_processed_) {
         last_distribute_time_point_ = frame_time_point;
         first_frame_processed_      = true;
-    }
-
-    if ((i_ctrl_fps <= 0) || (static_cast<double>(i_ctrl_fps) >= media::kFpsCtrlMaxFps)) {
-        last_distribute_time_point_ = frame_time_point;
-        return false;  // Do not control if target fps is out of bounds
-    }
-
-    if (i_real_fps_ <= i_ctrl_fps) {
-        last_distribute_time_point_ = frame_time_point;
-        return false;  // Do not control if real fps is less than target fps
-    }
-
-    auto duration_ms =
-        std::chrono::duration_cast<std::chrono::milliseconds>(frame_time_point - last_distribute_time_point_)
-            .count();
-    int64_t ctrl_duration = static_cast<int64_t>(1000.0f / ctrl_fps);
-    if (duration_ms > ctrl_duration) {  // Prevent dropping frames
-        last_distribute_time_point_ = frame_time_point;
+        tokens_                     = kTokenCapacity - 1.0;
         return false;
     }
 
-    if (i_real_fps_ <= 0) {
-        return true;  // Filter directly if real fps is less than or equal to 0
+    double elapsed = std::chrono::duration<double>(frame_time_point - last_distribute_time_point_).count();
+    if (elapsed < 0.0) {
+        elapsed = 0.0;
+    }
+    last_distribute_time_point_ = frame_time_point;
+
+    tokens_ = std::min(kTokenCapacity, tokens_ + elapsed * static_cast<double>(ctrl_fps));
+    if (tokens_ < 1.0) {
+        return true;
     }
 
-    if ((static_cast<int64_t>(frame_index) * i_ctrl_fps % i_real_fps_) < i_ctrl_fps) {
-        last_distribute_time_point_ = frame_time_point;
-        return false;
-    }
-
-    return true;
+    tokens_ -= 1.0;
+    return false;
 }
 
 double FpsCtrl::GetRealFps() const {

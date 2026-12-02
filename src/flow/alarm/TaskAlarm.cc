@@ -173,6 +173,9 @@ TaskAlarm::TaskAlarm(const std::string& channelId, const std::string& taskId, Ac
             LOG_INFO("{}Task:{} Init {} Set To {}", kTag, task_id, el.key, logValue);
         }
     }
+    if (!m_param.llmAtomicCode.empty()) {
+        ResolveCloudLlmConfig();
+    }
     UpdateVisualParameters(m_visualParameters, action.configObject.params);
     m_defaultParam            = m_param;
     m_defaultVisualParameters = m_visualParameters;
@@ -331,7 +334,15 @@ bool TaskAlarm::AnalysisKey(MsgDynamicKeyValue& param) {
                 "ModifyParam "
                 "[{}] Set llmAtomicCode From {} To {}",
                 task_id, m_param.llmAtomicCode, param.value);
+            const bool was_cloud = !m_param.llmOpenAiConfig.cloud_model_code.empty();
             m_param.llmAtomicCode = param.value;
+            m_cloudLlmConfigResolvedAt = {};
+            if (was_cloud) {
+                // A model switch must never inherit the previous cloud
+                // endpoint, key, or remote model. Re-resolution happens on the
+                // next review; a local-model switch starts from a clean config.
+                m_param.llmOpenAiConfig = OpenAiVlmConfig{};
+            }
         }
     } else if (param.keys[1] == key::llm::REVIEW_CONTENT) {
         if (param.value != m_param.llmReviewContent) {

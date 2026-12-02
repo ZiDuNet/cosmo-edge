@@ -17,6 +17,7 @@
 #include "media/EncodedImageInfo.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelService.h"
+#include "service/model/ModelFormat.h"
 #include "service/path/IUploadStagingService.h"
 #include "util/ErrorCode.h"
 #include "util/VideoInfo.h"
@@ -51,8 +52,13 @@ namespace {
                        [](unsigned char value) { return static_cast<char>(std::tolower(value)); });
 
         const bool is_video = HasAnySuffix(lower_name, {".mp4", ".mkv", ".avi", ".dav"});
-        const bool is_model_component =
-            HasAnySuffix(lower_name, {".bmodel", ".onnx", ".rknn", ".txt", ".json"});
+        bool is_model_component = false;
+        for (const auto& extension : service::AcceptedUploadExtensions()) {
+            if (HasAnySuffix(lower_name, {extension})) {
+                is_model_component = true;
+                break;
+            }
+        }
         const bool is_model_archive = HasAnySuffix(lower_name, {".zip", ".tgz", ".tar.gz"});
         const int match_count       = static_cast<int>(is_video) + static_cast<int>(is_model_component) +
                                 static_cast<int>(is_model_archive);

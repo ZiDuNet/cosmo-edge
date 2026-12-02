@@ -32,6 +32,23 @@ namespace {
         return *it;
     }
 
+    Qwen3VLOutputMode ParseOutputMode(const std::string& value) {
+        std::string v = value;
+        std::transform(v.begin(), v.end(), v.begin(), [](unsigned char c) {
+            return static_cast<char>(::tolower(c));
+        });
+        if (v == "judge" || v == "0") {
+            return Qwen3VLOutputMode::JUDGE;
+        }
+        if (v == "describe" || v == "description" || v == "1") {
+            return Qwen3VLOutputMode::DESCRIBE;
+        }
+        if (v == "structured" || v == "json" || v == "2") {
+            return Qwen3VLOutputMode::STRUCTURED;
+        }
+        return Qwen3VLOutputMode::JUDGE;
+    }
+
 }  // namespace
 
 void Qwen3VLWorker::ApplyGenerationStyle(Qwen3VLWorkerParamEl& param) {
@@ -146,6 +163,14 @@ bool Qwen3VLWorker::AnalysisKey(const std::string& /*channel_id*/, const std::st
         return true;
     }
 
+    if (key_str == "output_mode" || key_str == "outputMode" || key_str == "vlmOutputMode") {
+        auto& local_param   = EnsureTaskParam(params_.param, tid);
+        local_param.output_mode = ParseOutputMode(param.value.ToString());
+        LOG_INFO("[MODIFYPARAM] [{} {}] Task:{} set output_mode: {}", alg_code_, uuid, tid,
+                 static_cast<int>(local_param.output_mode));
+        return true;
+    }
+
     auto& local_param = EnsureTaskParam(params_.param, tid);
     if (SetOpenAiConfigValue(local_param, key_str, param.value.ToString())) {
         std::string log_value = key_str.find("api_key") != std::string::npos ? "***" : param.value.ToString();
@@ -173,17 +198,26 @@ bool Qwen3VLWorker::ApplyParamsLocked(const std::string& channel_id, const std::
                              (param.keys.size() >= 1 && param.keys[0] == "keywords") ||
                              (param.keys.size() >= 2 && param.keys[1] == "prompt");
         bool is_adv_mode_key = (key_str == "advanced_mode");
+        bool is_output_mode_key =
+            (key_str == "output_mode") || (key_str == "outputMode") || (key_str == "vlmOutputMode");
         bool is_openai_key   = (key_str == "vlmProvider") || (key_str == "provider") ||
                              (key_str.rfind("openai.", 0) == 0) || (key_str == "base_url") ||
                              (key_str == "api_key") || (key_str == "model") || (key_str == "endpoint") ||
                              (key_str == "timeout_ms") || (key_str == "max_tokens");
-        if (is_prompt_key || is_adv_mode_key || is_openai_key) {
+        if (is_prompt_key || is_adv_mode_key || is_output_mode_key || is_openai_key) {
             AnalysisKey(channel_id, tid, param);
             continue;
         }
         if (!ValidKey(param))
             continue;
         AnalysisKey(channel_id, tid, param);
+    }
+    std::string cloud_error;
+    if (!ApplyCloudModelConfig(alg_code_, task.open_ai_config, CloudVlmPriority::kAlarmEnhancement,
+                               &cloud_error)) {
+        LOG_WARN("{}[{} {}] Task:{} cloud model {} unavailable: {}", kTag, alg_code_, uuid, tid,
+                 alg_code_, cloud_error);
+        return false;
     }
     params_.param_modify_sign++;
     RebuildVisualLocked(tid);

@@ -10,7 +10,7 @@
     "sha256": "cb474cb8800943b9e23569f9aae29215547278467dba8d047cd5573d949b3ed0",
     "feature": "Legacy FLV HEVC CodecID 12 demuxing; not Enhanced RTMP hvc1"
   },
-  "integration": "All FFmpeg libraries are prebuilt and selected by CPU architecture. Only libavformat is replaced; existing headers and codec libraries are retained.",
+  "integration": "All FFmpeg libraries are prebuilt and selected by CPU architecture. The x86_64 bundle is built with NVDEC/CUVID, VAAPI and NVENC hardware acceleration plus libopenh264 software H.264 encoding for overlay preview.",
   "reproduction": {
     "scope": "Dependency maintenance only; not invoked by the project build",
     "patchCommand": "cmake -DFFMPEG_SOURCE_DIR=<source> -P cmake/patch_ffmpeg_flv_hevc.cmake",
@@ -28,6 +28,22 @@
       "--disable-large-tests",
       "--target-os=linux"
     ],
+    "x86_64ConfigureArguments": [
+      "--arch=x86_64",
+      "--disable-x86asm",
+      "--enable-vaapi",
+      "--enable-cuda",
+      "--enable-cuvid",
+      "--enable-nvdec",
+      "--enable-nvenc",
+      "--enable-ffnvcodec",
+      "--enable-libopenh264"
+    ],
+    "buildDependencies": {
+      "nv-codec-headers": "10.0.26.0",
+      "libva": "2.24.1",
+      "openh264": "2.6.0"
+    },
     "buildCommand": "make -j4 libavformat/libavformat.so.58",
     "install": "Copy libavformat/libavformat.so.58 as libavformat.so.58.76.100; retain the existing libavformat.so and libavformat.so.58 symlinks. Compiler and system dependencies must also match for byte-for-byte reproduction."
   },
@@ -56,8 +72,8 @@
     {
       "architecture": "x86_64",
       "path": "prebuild/ffmpeg/x86_64/lib/libavformat.so.58.76.100",
-      "sha256": "10668393b985407cd1b959cf1226a8987ef65537c840f399c88f2c42d6c108d7",
-      "sizeBytes": 2265680,
+      "sha256": "3806d466362149fe40ba5049983fd11e92ccaec355fa73425a541187a841f35f",
+      "sizeBytes": 2306656,
       "soname": "libavformat.so.58",
       "compiler": "GCC 12.2.0 (Debian 12.2.0-14+deb12u1)",
       "architectureConfigureArguments": [
@@ -70,9 +86,29 @@
         "libm.so.6",
         "libc.so.6",
         "libbz2.so.1.0",
-        "libz.so.1"
+        "libz.so.1",
+        "liblzma.so.5",
+        "libopenh264.so.8",
+        "libva.so.2"
       ],
       "maximumRequiredGlibcVersion": "2.35"
+    },
+    {
+      "architecture": "x86_64",
+      "path": "prebuild/ffmpeg/x86_64/lib/libavcodec.so.58.134.100",
+      "sha256": "798165ccc8b65ca2979a8d89e316b867d71bbf015265f2a75e9fa460c8761a69",
+      "sizeBytes": 9187704,
+      "soname": "libavcodec.so.58",
+      "compiler": "GCC 15 (Ubuntu 26)",
+      "capabilities": [
+        "h264_cuvid",
+        "hevc_cuvid",
+        "h264_vaapi",
+        "hevc_vaapi",
+        "h264_nvenc",
+        "libopenh264"
+      ],
+      "maximumRequiredGlibcVersion": "2.39"
     }
   ]
 }

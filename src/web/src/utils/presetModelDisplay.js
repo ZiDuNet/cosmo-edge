@@ -51,13 +51,19 @@ export const resolvePresetModelDisplay = (model, locale = 'zh-CN') => {
   const rawName = typeof name === 'string' ? name : ''
   const rawCode = model?.modelCode ?? model?.atomicCode
   const code = rawCode == null ? '' : String(rawCode).trim()
+  const description = typeof model?.description === 'string' ? model.description.trim() : ''
   const entry = Object.prototype.hasOwnProperty.call(PRESET_MODEL_DISPLAY_CATALOG, code)
     ? PRESET_MODEL_DISPLAY_CATALOG[code]
     : undefined
   const isPreset = model?.isExportable === false && entry?.originalName === rawName.trim()
 
   if (!isPreset) {
-    return { title: rawName, subtitle: '', description: '', searchText: [rawName, code].filter(Boolean).join(' ') }
+    return {
+      title: rawName,
+      subtitle: '',
+      description,
+      searchText: [rawName, code, description].filter(Boolean).join(' ')
+    }
   }
 
   const isChinese = locale === 'zh-CN'

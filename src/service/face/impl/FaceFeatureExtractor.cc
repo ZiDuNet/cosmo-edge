@@ -63,6 +63,8 @@ void FaceFeatureExtractor::ServiceEnable() {
 
 void FaceFeatureExtractor::run() {
     bool service_enable = false;
+    bool last_requested = false;
+    auto next_init_attempt = std::chrono::steady_clock::time_point{};
     while (is_running_.load(std::memory_order_acquire)) {
         std::this_thread::sleep_for(timing::kOneSecondInterval);
 
@@ -70,25 +72,43 @@ void FaceFeatureExtractor::run() {
             break;
         }
         const bool requested_enable = is_service_enabled_.load(std::memory_order_acquire);
-        if (requested_enable != service_enable) {
+        if (requested_enable != last_requested) {
             LOG_INFO("{}[{}] service switch changed: {} -> {}", kTag, name_, service_enable,
                      requested_enable);
-            if (requested_enable) {
-                if (Init()) {
-                    service_enable = true;
-                    LOG_INFO("{}[{}] service enable success, is_ready_:{}", kTag, name_,
-                             is_ready_.load(std::memory_order_acquire));
-                } else {
-                    LOG_ERRO("{}[{}] service enable failed, is_ready_:{}", kTag, name_,
-                             is_ready_.load(std::memory_order_acquire));
-                }
-            } else {
-                if (Destroy()) {
-                    service_enable = false;
-                    LOG_INFO("{}[{}] service disable success, is_ready_:{}", kTag, name_,
-                             is_ready_.load(std::memory_order_acquire));
-                }
+            last_requested = requested_enable;
+            next_init_attempt = std::chrono::steady_clock::time_point{};
+            if (!requested_enable && Destroy()) {
+                service_enable = false;
+                LOG_INFO("{}[{}] service disable success, is_ready_:{}", kTag, name_,
+                         is_ready_.load(std::memory_order_acquire));
             }
+        }
+        if (!requested_enable || service_enable) {
+            continue;
+        }
+
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_init_attempt) {
+            continue;
+        }
+        bool initialized = false;
+        try {
+            initialized = Init();
+        } catch (const std::exception& exception) {
+            LOG_ERRO("{}[{}] service init exception: {}", kTag, name_, exception.what());
+        } catch (...) {
+            LOG_ERRO("{}[{}] service init exception: unknown", kTag, name_);
+        }
+        if (initialized) {
+            service_enable = true;
+            next_init_attempt = std::chrono::steady_clock::time_point{};
+            LOG_INFO("{}[{}] service enable success, is_ready_:{}", kTag, name_,
+                     is_ready_.load(std::memory_order_acquire));
+        } else {
+            Destroy();
+            next_init_attempt = now + std::chrono::seconds(30);
+            LOG_ERRO("{}[{}] service enable failed, retry in 30s, is_ready_:{}", kTag, name_,
+                     is_ready_.load(std::memory_order_acquire));
         }
     }
     LOG_INFO("{} Quit", Name());
@@ -110,8 +130,21 @@ bool FaceFeatureExtractor::InitModel(std::shared_ptr<T>& instance, const std::st
     }
     LOG_INFO("{}[{}] {} model cfg ok. AlgCode:{} cfg_path:{} model_path:{}", kTag, name_, modelLabel, algCode,
              cfg_path, model_path);
-    instance = std::make_shared<T>(algCode, cfg_path, model_path);
-    auto ret = instance->Init();
+    util::ErrorEnum ret = util::ErrorEnum::InternalError;
+    try {
+        instance = std::make_shared<T>(algCode, cfg_path, model_path);
+        ret      = instance->Init();
+    } catch (const std::exception& exception) {
+        instance.reset();
+        LOG_ERRO("{}[{}] {} init exception. AlgCode:{} error:{}", kTag, name_, modelLabel, algCode,
+                 exception.what());
+        return false;
+    } catch (...) {
+        instance.reset();
+        LOG_ERRO("{}[{}] {} init exception. AlgCode:{} error:unknown", kTag, name_, modelLabel,
+                 algCode);
+        return false;
+    }
     if (util::ErrorEnum::Success != ret) {
         instance.reset();
         instance = nullptr;

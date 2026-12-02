@@ -30,6 +30,7 @@
 #include "flow/logical/FaceLogicMng.h"
 #include "flow/logical/LogicalJudgmentMng.h"
 #include "flow/ocr/AiOcrMng.h"
+#include "flow/output/TaskOutputMng.h"
 #include "flow/qwen3vl/Qwen3VLMng.h"
 #include "flow/recognizer/AiRecognizerMng.h"
 #include "flow/sam2/Sam2SegmentMng.h"
@@ -132,7 +133,8 @@ private:
                             classify_attr_mng_, landmark_mng_, ocr_mng_, recognizer_mng_,
                             ai_video_quality_mng_, filter_mng_, logical_judgment_mng_, sensitivity_mng_,
                             pos_save_sensitivity_mng_, task_alarm_mng_, area_alarm_mng_, face_logic_mng_,
-                            task_face_alarm_mng_, action_branch_mng_, target_choose_best_mng_));
+                            task_face_alarm_mng_, task_output_mng_, action_branch_mng_,
+                            target_choose_best_mng_));
     }
 
 private:
@@ -161,6 +163,7 @@ private:
     AreaAlarmMng area_alarm_mng_;                     // Area alarm judgment management instance
     FaceLogicMng face_logic_mng_;                 // Face snapshot logic: real-time snapshot, optimal snapshot
     TaskFaceAlarmMng task_face_alarm_mng_;        // Behavior-based face comparison
+    TaskOutputMng task_output_mng_;               // Patrol / annotation output terminals
     ActionBranchMng action_branch_mng_;           // Branch judgment management instance
     TargetChooseBestMng target_choose_best_mng_;  // Target selection
 };

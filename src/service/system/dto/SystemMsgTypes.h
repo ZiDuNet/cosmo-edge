@@ -42,6 +42,10 @@ struct MsgGpuInfo {
     int64_t gpumemtotal{0};
     int64_t gpumemavailable{0};
     std::string gpuCapacity;
+    std::string acceleratorType;   // gpu | npu | none
+    std::string acceleratorVendor; // nvidia | amd | intel | rockchip | sophon | mixed
+    std::string acceleratorName;
+    std::string utilizationDetail;
     std::vector<MsgGpuDevUsage> gpudevusage;
     uint64_t activePreviewPublishers{0};
     uint64_t activePreviewStreams{0};

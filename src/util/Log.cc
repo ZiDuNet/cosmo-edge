@@ -189,7 +189,7 @@ namespace {
     }
 
     static void CleanSeverityLogDir(const fs::path& dir, const std::string& /*appName*/,
-                                    const std::string& severity, std::vector<fs::path>& vecFiles,
+                                    const std::string& /*severity*/, std::vector<fs::path>& vecFiles,
                                     bool isHistory) {
         if (vecFiles.empty())
             return;
@@ -203,22 +203,21 @@ namespace {
             }
         };
 
-        if (severity == google::GetLogSeverityName(google::GLOG_WARNING) ||
-            severity == google::GetLogSeverityName(google::GLOG_ERROR)) {
-            // Always remove WARNING / ERROR logs (not worth archiving).
-            for (const auto& file : vecFiles)
-                remFunc(file);
-        } else {
-            size_t removeCount = CalculateRemoveCount(vecFiles, isHistory);
+        // vecFiles is sorted oldest first. The newest file is the one glog is
+        // currently appending to: it must never be removed or compressed,
+        // otherwise the process keeps writing to a deleted inode and every
+        // later log line becomes invisible.
+        size_t removeCount = CalculateRemoveCount(vecFiles, isHistory);
+        removeCount        = std::min(removeCount, vecFiles.size() - 1);
+        for (size_t i = 0; i < removeCount; ++i) {
+            remFunc(vecFiles[i]);
+        }
 
-            for (size_t i = 0; i < removeCount; ++i)
-                remFunc(vecFiles[i]);
-
-            // Compress and archive log files in the main dir.
-            if (!isHistory) {
-                for (size_t i = removeCount; i < vecFiles.size(); ++i) {
-                    ArchiveLogFile(dir, vecFiles[i]);
-                }
+        // Compress and archive rolled files, keeping the active one plain.
+        if (!isHistory && vecFiles.size() > removeCount + 1) {
+            const size_t archiveEnd = vecFiles.size() - 1;
+            for (size_t i = removeCount; i < archiveEnd; ++i) {
+                ArchiveLogFile(dir, vecFiles[i]);
             }
         }
     }

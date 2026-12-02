@@ -41,18 +41,17 @@ bool PClassifier::ActionInit() {
         LOG_WARN("Get Model Configure Failed. AlgCode:{} code:{}", GetAtomicCode(), cfgRet);
         return false;
     }
-    m_inst     = std::make_shared<AiClassifierUnify>(GetAtomicCode(), cfgPath, modelPath);
-    auto aiRet = m_inst->Init();
-    if (util::ErrorEnum::Success != aiRet) {
+    m_inst = AiClassifierUnify::AcquireShared(GetAtomicCode(), cfgPath, modelPath);
+    if (!m_inst) {
         m_inst.reset();
         m_inst         = nullptr;
-        m_actionStatus = aiRet;
-        LOG_WARN("[{} {}] Sdk Init Failed code:{}", GetTaskId(), GetFlowActionId(), aiRet);
+        m_actionStatus = util::ErrorEnum::AI_INST_NOTCREATED;
+        LOG_WARN("[{} {}] Sdk Init Failed", GetTaskId(), GetFlowActionId());
         return false;
     }
 
     m_actionStatus = util::ErrorEnum::AI_INST_CREATED;
-    LOG_INFO("[{} {}] Init Sdk", GetTaskId(), GetFlowActionId());
+    LOG_INFO("[{} {}] Init Sdk (shared)", GetTaskId(), GetFlowActionId());
     return true;
 }
 

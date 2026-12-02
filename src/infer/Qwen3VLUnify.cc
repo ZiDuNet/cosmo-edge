@@ -47,7 +47,8 @@ util::ErrorEnum Qwen3VLUnify::Init() {
         cosmo::nn::DefaultComponent::Options options;
         options.tokenizer_path = tokenizer_path_;
         generator_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_,
+                                                          GetDeviceType(cfg_path_));
     } catch (const std::exception& e) {
         LOG_ERRO("Init SDK Qwen3VL Failed. CfgPath:{} ModelPath:{} TokenizerPath:{}, {}", cfg_path_,
                  model_path_, tokenizer_path_, e.what());

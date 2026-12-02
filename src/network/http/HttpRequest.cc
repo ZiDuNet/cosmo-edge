@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <cctype>
 #include <cstdint>
 #include <limits>
 #include <memory>
@@ -35,6 +36,37 @@ struct HttpRequest::MimePart {
 };
 
 namespace {
+
+    std::string ProxyScheme(const std::string& proxy) {
+        const auto separator = proxy.find("://");
+        if (separator == std::string::npos) {
+            return {};
+        }
+        auto scheme = proxy.substr(0, separator);
+        std::transform(scheme.begin(), scheme.end(), scheme.begin(),
+                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        return scheme;
+    }
+
+    long ProxyType(const std::string& proxy) {
+        const auto scheme = ProxyScheme(proxy);
+        if (scheme == "socks5h") {
+            return CURLPROXY_SOCKS5_HOSTNAME;
+        }
+        if (scheme == "socks5") {
+            return CURLPROXY_SOCKS5;
+        }
+        if (scheme == "socks4a") {
+            return CURLPROXY_SOCKS4A;
+        }
+        if (scheme == "socks4") {
+            return CURLPROXY_SOCKS4;
+        }
+        if (scheme == "https") {
+            return CURLPROXY_HTTPS;
+        }
+        return CURLPROXY_HTTP;
+    }
 
     const char* GetMethodString(HttpRequestMethod method) {
         switch (method) {
@@ -289,8 +321,8 @@ long HttpRequest::Submit(HttpRequestMethod method) {
     }
 #endif
 
-    if (!SetCurlOption(curl, CURLOPT_SSL_VERIFYPEER, 1L, "CURLOPT_SSL_VERIFYPEER") ||
-        !SetCurlOption(curl, CURLOPT_SSL_VERIFYHOST, 2L, "CURLOPT_SSL_VERIFYHOST")) {
+    if (!SetCurlOption(curl, CURLOPT_SSL_VERIFYPEER, ssl_verify_ ? 1L : 0L, "CURLOPT_SSL_VERIFYPEER") ||
+        !SetCurlOption(curl, CURLOPT_SSL_VERIFYHOST, ssl_verify_ ? 2L : 0L, "CURLOPT_SSL_VERIFYHOST")) {
         return -1;
     }
     if (!ca_bundle_path_.empty() &&
@@ -306,8 +338,7 @@ long HttpRequest::Submit(HttpRequestMethod method) {
     std::string proxy_credentials;
     if (!proxy_.empty()) {
         if (!SetCurlOption(curl, CURLOPT_PROXY, proxy_.c_str(), "CURLOPT_PROXY") ||
-            !SetCurlOption(curl, CURLOPT_PROXYTYPE, static_cast<long>(CURLPROXY_HTTP), "CURLOPT_PROXYTYPE") ||
-            !SetCurlOption(curl, CURLOPT_HTTPPROXYTUNNEL, 1L, "CURLOPT_HTTPPROXYTUNNEL")) {
+            !SetCurlOption(curl, CURLOPT_PROXYTYPE, ProxyType(proxy_), "CURLOPT_PROXYTYPE")) {
             return -1;
         }
         if (!proxy_username_.empty()) {
@@ -481,6 +512,10 @@ void HttpRequest::SetConnectTimeout(long seconds) {
 
 void HttpRequest::SetCaBundlePath(const std::string& ca_bundle_path) {
     ca_bundle_path_ = ca_bundle_path;
+}
+
+void HttpRequest::SetSslVerify(bool verify) {
+    ssl_verify_ = verify;
 }
 
 void HttpRequest::SetProxy(const std::string& proxy, const std::string& username,

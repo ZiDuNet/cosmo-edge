@@ -8,6 +8,7 @@ add_library(cosmo_db OBJECT
     PersonDaoQuery.cc                    # partition of PersonDao
     PersonRecogDao.cc    PersonRecogDao.h
     RowFieldReader.cc    RowFieldReader.h
+    SqlDatabase.cc       SqlDatabase.h
     TaskEventDao.cc      TaskEventDao.h
     VisualAuditDao.cc    VisualAuditDao.h
     ScopedDbSavepoint.h
@@ -19,3 +20,8 @@ target_include_directories(cosmo_db PRIVATE
 )
 
 target_link_libraries(cosmo_db PRIVATE cosmo_common SQLiteCpp sqlite3)
+
+if(PostgreSQL_FOUND)
+    target_compile_definitions(cosmo_db PRIVATE COSMO_HAS_LIBPQ=1)
+    target_link_libraries(cosmo_db PRIVATE PostgreSQL::PostgreSQL)
+endif()

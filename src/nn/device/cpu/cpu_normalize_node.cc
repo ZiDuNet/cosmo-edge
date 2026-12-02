@@ -3,10 +3,13 @@
 #include "nn/device/cpu/cpu_normalize_node.h"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 
 #include "nn/node/node_type_utils.h"
 #include "nn/utils/dims_vector_utils.h"
 #include "nn/utils/op.h"
+#include "util/Log.h"
 
 namespace cosmo::nn {
 
@@ -75,6 +78,7 @@ bool CpuNormalizeNode::NeedSwapRB(ImageFormat fmt) {
 Status CpuNormalizeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blobs,
                                  std::vector<std::shared_ptr<Blob>>& top_blobs) {
     timer.Start();
+    const auto stats_started = std::chrono::steady_clock::now();
 
     auto bottom_blob = bottom_blobs.at(0);
     auto top_blob    = top_blobs.at(0);
@@ -108,31 +112,53 @@ Status CpuNormalizeNode::Forward(std::vector<std::shared_ptr<Blob>>& bottom_blob
 
     int hw = dst_h * dst_w;
 
+    // Per-channel lookup tables turn (v - mean) * scale into one table read per
+    // pixel. The previous scalar loop ran three float conversions and three
+    // multiply-adds per pixel and interleaved writes across the three NCHW
+    // planes; this version reads one byte per pixel and writes each plane
+    // sequentially, which the prefetcher handles far better.
+    float lut[3][256];
+    for (int c = 0; c < 3; c++) {
+        for (int v = 0; v < 256; v++)
+            lut[c][v] = (static_cast<float>(v) - mean_[c]) * scale_[c];
+    }
+    int channel_map[3] = {swap_rb ? 2 : 0, 1, swap_rb ? 0 : 2};
+
     for (int b = 0; b < batch; b++) {
         const uint8_t* src_batch = src + b * src_h * src_w * src_channels;
         float* dst_batch         = dst + b * dst_c * hw;
 
-        // NHWC uint8 -> NCHW float with mean/scale normalization
-        for (int h = 0; h < dst_h; h++) {
-            for (int w = 0; w < dst_w; w++) {
-                int src_idx = (h * src_w + w) * src_channels;
-
-                // Channel mapping: swap R and B if needed
-                int ch0 = swap_rb ? 2 : 0;
-                int ch2 = swap_rb ? 0 : 2;
-
-                float v0 = static_cast<float>(src_batch[src_idx + ch0]);
-                float v1 = static_cast<float>(src_batch[src_idx + 1]);
-                float v2 = static_cast<float>(src_batch[src_idx + ch2]);
-
-                dst_batch[0 * hw + h * dst_w + w] = (v0 - mean_[0]) * scale_[0];
-                dst_batch[1 * hw + h * dst_w + w] = (v1 - mean_[1]) * scale_[1];
-                dst_batch[2 * hw + h * dst_w + w] = (v2 - mean_[2]) * scale_[2];
+        for (int c = 0; c < 3 && c < dst_c; c++) {
+            const float* lut_c = lut[c];
+            float* plane       = dst_batch + c * hw;
+            const int src_ch   = channel_map[c];
+            for (int h = 0; h < dst_h; h++) {
+                const uint8_t* row = src_batch + (static_cast<size_t>(h) * src_w) * src_channels + src_ch;
+                float* out_row     = plane + static_cast<size_t>(h) * dst_w;
+                for (int w = 0; w < dst_w; w++) {
+                    out_row[w] = lut_c[row[0]];
+                    row += src_channels;
+                }
             }
         }
     }
 
     timer.Stop();
+    if (std::getenv("COSMO_NN_NODE_STATS")) {
+        const uint64_t elapsed_us = static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() -
+                                                                  stats_started)
+                .count());
+        stats_calls_ += 1;
+        stats_frames_ += static_cast<uint64_t>(batch);
+        stats_us_ += elapsed_us;
+        if (stats_calls_ % 500 == 0 && stats_frames_ > 0) {
+            LOG_INFO("[CpuNormalizeNode:{}] STATS calls:{} frames:{} avgCallMs:{:.2f} avgFrameMs:{:.2f}",
+                     name, stats_calls_, stats_frames_,
+                     static_cast<double>(stats_us_) / stats_calls_ / 1000.0,
+                     static_cast<double>(stats_us_) / stats_frames_ / 1000.0);
+        }
+    }
     return Status{COSMO_NN_OK};
 }
 

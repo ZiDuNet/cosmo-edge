@@ -25,8 +25,11 @@ bool FaceManager::FaceCompare(std::vector<std::string> sets, const AiFeature& fe
         if (!visited.insert(face_lib->GetId()).second)
             continue;
         size_t compared_count = 0;
-        auto res              = face_lib->SearchFeature(feature, &compared_count);
+        float raw_distance    = -1.0f;
+        auto res              = face_lib->SearchFeature(feature, &compared_count, &raw_distance);
         if (!res.first || !std::isfinite(res.second) || res.second < 0) {
+            LOG_WARN("face search no candidate. lib={} compared={} featureSize={}", face_lib->GetId(),
+                     compared_count, feature.feature.size());
             continue;
         }
 
@@ -39,6 +42,9 @@ bool FaceManager::FaceCompare(std::vector<std::string> sets, const AiFeature& fe
         AiDetectMatchHighScoreInfo temp{};
         temp.match_id       = face_pic->GetId();
         temp.match_degree   = res.second;
+        temp.similarity     = std::isfinite(raw_distance)
+                                  ? std::clamp(1.0f - raw_distance / 2.0f, -1.0f, 1.0f)
+                                  : -1.0f;
         temp.group_name     = face_lib->GetName();
         temp.group_id       = face_lib->GetId();
         temp.name           = person->GetName();
@@ -65,8 +71,15 @@ bool FaceManager::FaceCompare(std::vector<std::string> sets, const AiFeature& fe
         if (param_limit_score > 0) {
             limit_threshold = param_limit_score;
         }
+        constexpr float kFaceMatchSafetyThreshold = 88.0f;
+        if (limit_threshold < kFaceMatchSafetyThreshold) {
+            LOG_WARN("face compare threshold {} is below the 1:N safety minimum, raising to {}",
+                     limit_threshold, kFaceMatchSafetyThreshold);
+            limit_threshold = kFaceMatchSafetyThreshold;
+        }
         info.match_id       = max_it->match_id;
         info.match_degree   = max_it->match_degree;
+        info.similarity     = max_it->similarity;
         info.name           = max_it->name;
         info.group_id       = max_it->group_id;
         info.base_image_url = max_it->base_image_url;
@@ -74,12 +87,15 @@ bool FaceManager::FaceCompare(std::vector<std::string> sets, const AiFeature& fe
         info.person_id      = max_it->person_id;
         info.person_code    = max_it->person_code;
         info.matched        = (info.match_degree > limit_threshold);
+        LOG_INFO("face compare lib={} compared={} score={} cosine={} threshold={} matched={} name={}",
+                 info.group_id, info.setPicCount, info.match_degree, info.similarity, limit_threshold,
+                 info.matched, info.name);
     } else {
         dev_res.clear();
+        LOG_WARN("face compare no candidate. libraries={} featureSize={}", libraries.size(),
+                 feature.feature.size());
         return false;
     }
-    LOG_INFO("pace compare is {} {} {} {} {}", info.match_degree, info.name, info.group_name,
-             info.base_image_url, info.person_code);
     dev_res.clear();
     return info.matched;
 }

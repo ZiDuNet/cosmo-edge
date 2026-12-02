@@ -1,0 +1,14 @@
+prefix=/nv2/cosmo/.ffmpeg-hw-build/prefix
+exec_prefix=${prefix}
+libdir=/nv2/cosmo/.ffmpeg-hw-build/prefix/lib
+includedir=/nv2/cosmo/.ffmpeg-hw-build/prefix/include
+
+Name: libavcodec
+Description: FFmpeg codec library
+Version: 58.134.100
+Requires: 
+Requires.private: libswresample >= 3.9.100, libavutil >= 56.70.100
+Conflicts:
+Libs: -L${libdir}  -lavcodec 
+Libs.private: -pthread -lm -latomic -llzma -lz -L/nv2/cosmo/prebuild/ffmpeg/x86_64/lib -lopenh264 -lva
+Cflags: -I${includedir}

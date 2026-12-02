@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <filesystem>
 #include <mutex>
@@ -34,7 +35,80 @@ namespace alg = algorithm;
 
 namespace {
     std::string GetStr(const nlohmann::json& doc, const std::string& key);
-    bool ValidateInputSizes(const std::string& encoded) {
+
+    // A plate workflow is only meaningful with a plate detector, a four-point
+    // plate keypoint model and an OCR model. A generic person/face model can be
+    // picked in the dropdown and then fail silently at runtime, so reject the
+    // combination when the workflow is saved.
+    bool ValidatePlateModels(const std::string& algorithm_code, const std::string& action_code,
+                             const std::string& config_path) {
+        if (algorithm_code != "79996" && algorithm_code != "52013")
+            return true;
+        nlohmann::json doc;
+        if (cosmo::util::JsonFileUtil::ReadJsonFile(config_path, doc) !=
+            cosmo::util::ErrorEnum::Success) {
+            LOG_WARN("[LayoutSave] cannot read keypoint model config: {}", config_path);
+            return false;
+        }
+        const std::string model_type = doc.value("model_type", std::string());
+
+        if (action_code == AADetect_Code || action_code == PADetect_Code) {
+            bool has_plate_label = false;
+            const auto labels    = doc.find("labels");
+            if (labels != doc.end() && labels->is_array()) {
+                for (const auto& label : *labels) {
+                    std::string name = label.value("class_name", label.value("name", std::string()));
+                    std::transform(name.begin(), name.end(), name.begin(),
+                                   [](unsigned char c) { return std::tolower(c); });
+                    if (name == "car_plate" || name == "car_plate_2" || name == "plate") {
+                        has_plate_label = true;
+                        break;
+                    }
+                }
+            }
+            if (!has_plate_label) {
+                LOG_WARN("[LayoutSave] plate algorithm {} needs a plate detector, got '{}' ({})",
+                         algorithm_code, model_type, config_path);
+                return false;
+            }
+            return true;
+        }
+
+        if (action_code == AAOcr_Code || action_code == PAOcr_Code) {
+            if (model_type != "ocr") {
+                LOG_WARN("[LayoutSave] plate algorithm {} needs an OCR model, got '{}' ({})",
+                         algorithm_code, model_type, config_path);
+                return false;
+            }
+            return true;
+        }
+
+        if (model_type != "keypoints") {
+            LOG_WARN("[LayoutSave] plate algorithm {} needs a keypoints model, got '{}' ({})",
+                     algorithm_code, model_type, config_path);
+            return false;
+        }
+        const auto models = doc.find("models");
+        if (models == doc.end() || !models->is_array() || models->empty())
+            return false;
+        const auto outputs = models->front().find("outputs");
+        if (outputs == models->front().end() || !outputs->is_array() || outputs->empty())
+            return false;
+        const auto shape = outputs->front().find("shape");
+        if (shape == outputs->front().end() || !shape->is_array() || shape->empty() ||
+            !shape->back().is_number_integer())
+            return false;
+        const int value_count = shape->back().get<int>();
+        if (value_count != 8) {
+            LOG_WARN("[LayoutSave] plate algorithm {} needs a 4-point keypoint model (8 values), got "
+                     "{} values ({})",
+                     algorithm_code, value_count, config_path);
+            return false;
+        }
+        return true;
+    }
+
+    bool ValidateInputSizes(const std::string& encoded, const std::string& algorithm_code) {
         const auto workflow = nlohmann::json::parse(encoded, nullptr, false);
         if (!workflow.is_array())
             return true;
@@ -59,9 +133,19 @@ namespace {
                     requested = size;
                 }
             }
+            const auto action = node.value("actionId", std::string());
+            if (!code.empty() &&
+                (action == AADetect_Code || action == PADetect_Code || action == AALandmark_Code ||
+                 action == PALandmark_Code || action == AAOcr_Code || action == PAOcr_Code)) {
+                std::string config_path, model_path;
+                if (!ServiceRegistry::Instance().Get<IModelPathMapping>().GetModelCfg(code, config_path,
+                                                                                      model_path))
+                    return false;
+                if (!ValidatePlateModels(algorithm_code, action, config_path))
+                    return false;
+            }
             if (!requested)
                 continue;
-            const auto action = node.value("actionId", std::string());
             if (action != AADetect_Code && action != PADetect_Code)
                 return false;
             std::string config_path, model_path;
@@ -293,7 +377,7 @@ cosmo::util::ErrorEnum AlgorithmLayoutMng::LayoutSave(const algorithm::LayoutSav
         return cosmo::util::ErrorEnum::ActionAlgArrangeConfigFail;
     }
     try {
-        if (!ValidateInputSizes(req.algorithmProcessdata))
+        if (!ValidateInputSizes(req.algorithmProcessdata, req.algorithmId))
             return cosmo::util::ErrorEnum::ActionAlgArrangeConfigFail;
     } catch (const std::exception&) {
         return cosmo::util::ErrorEnum::ActionAlgArrangeConfigFail;

@@ -246,10 +246,13 @@ TEST_CASE("CameraTaskUnit reapplies an unchanged snapshot before each start",
     CameraTaskParamDependencies mocks;
     ALLOW_CALL(mocks.algSvc, GetMetaData("test_alg")).RETURN(MakeThresholdMetadata());
     CameraTaskUnit unit(config_root.string(), "restart_channel", "test_alg", {});
-    REQUIRE(unit.SetParams(MakeThresholdConfig("5")) == util::ErrorEnum::Success);
+    mocks.expectations.clear();
+    mocks.expectations.push_back(NAMED_ALLOW_CALL(mocks.taskSvc, TaskStop(_)).RETURN(true));
+    mocks.expectations.push_back(
+        NAMED_ALLOW_CALL(mocks.taskSvc, TaskDelete(_)).RETURN(util::ErrorEnum::Success));
 
     REQUIRE_CALL(mocks.taskSvc, SetTaskParam("restart_channel", "restart_channel_test_alg", _))
-        .TIMES(3)
+        .TIMES(2)
         .RETURN(true);
 
     CHECK(unit.ApplyLatestTaskConfig());

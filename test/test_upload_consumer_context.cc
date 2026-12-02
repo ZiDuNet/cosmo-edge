@@ -383,7 +383,8 @@ TEST_CASE("Upload consumers bind purpose before invoking business services", "[u
         const auto upload =
             StageFile(staging, temp.Path(), "owner", service::UploadPurpose::kVideo, "video.mp4", content);
         REQUIRE_CALL(mocks.cameraSvc, Add(_, _)).RETURN(util::ErrorEnum::Success);
-        MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc);
+        MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc,
+                                     mocks.cameraSvc, mocks.cameraSvc);
         camera::MsgAddVideoRecv request;
         request.uploadId      = upload.upload_id;
         request.contentLength = "0";
@@ -588,7 +589,8 @@ TEST_CASE("File-consuming context handlers reject MQTT path requests", "[upload-
 
     SECTION("local video") {
         CameraConsumerMocks mocks;
-        MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc);
+        MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc,
+                                     mocks.cameraSvc, mocks.cameraSvc);
         camera::MsgAddVideoRecv request;
         request.filePath = "/tmp/video.mp4";
         std::error_condition error;
@@ -623,7 +625,8 @@ TEST_CASE("Local video accepts the external channel alias and rejects conflicts"
         REQUIRE(request.channelCodeConflict);
 
         CameraConsumerMocks mocks;
-        MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc);
+        MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc,
+                                     mocks.cameraSvc, mocks.cameraSvc);
         std::error_condition error;
         (void)handler.Handle(std::move(request), HttpContext("owner"), error);
         CHECK(error == util::ErrorEnum::InvalidParam);
@@ -633,7 +636,8 @@ TEST_CASE("Local video accepts the external channel alias and rejects conflicts"
 TEST_CASE("Local video admission has no fixed one-gigabyte ceiling", "[camera][api][resource-policy]") {
     CameraConsumerMocks mocks;
     REQUIRE_CALL(mocks.cameraSvc, Add(trompeloeil::_, trompeloeil::_)).RETURN(util::ErrorEnum::Success);
-    MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc);
+    MessageCameraHandler handler(mocks.cameraSvc, mocks.cameraSvc, mocks.cameraSvc, mocks.taskSvc,
+                                 mocks.cameraSvc, mocks.cameraSvc);
     camera::MsgAddVideoRecv request;
     request.filePath      = "/managed/video.mp4";
     request.contentLength = std::to_string(2ULL * 1024 * 1024 * 1024);
@@ -881,12 +885,12 @@ TEST_CASE("UploadTemp requires exact server multipart provenance", "[upload-stag
 
     SECTION("an empty purpose rejects an unsupported extension") {
         auto request     = make_request();
-        request.fileName = "legacy.bin";
+        request.fileName = "legacy.unsupported";
         request.purpose.clear();
         request.clientRequestId = "infer-unsupported";
         std::error_condition error;
         (void)handler.Handle(std::move(request),
-                             MultipartContext("owner", request_file, "legacy.bin", content.size()), error);
+                             MultipartContext("owner", request_file, "legacy.unsupported", content.size()), error);
         CHECK(error == util::ErrorEnum::InvalidParam);
     }
 }

@@ -12,12 +12,20 @@ namespace cosmo::test {
 
 class MockAlarmRecordService : public cosmo::service::IAlarmRecordService {
 public:
+    using AlarmLatestByCameraMap = std::unordered_map<std::string, cosmo::service::AlarmLatestEvent>;
+
     MAKE_MOCK2(QueryEvents, std::vector<cosmo::MsgEventUnit>(cosmo::MsgConditionEvent&, int64_t&), override);
+    MAKE_MOCK1(QueryLatestByCameraIds, AlarmLatestByCameraMap(const std::vector<std::string>&), override);
     MAKE_MOCK2(QueryAlarmRecords,
                cosmo::service::AlarmQueryResult(const cosmo::service::AlarmQueryCondition&, int), override);
     MAKE_MOCK1(QueryPassengerFlow, cosmo::service::FlowQueryResult(const cosmo::service::FlowQueryCondition&),
                override);
     MAKE_MOCK2(UpdateAlarmReportStatus, bool(const std::string&, bool), override);
+    MAKE_MOCK5(UpdateAlarmReview,
+               bool(const std::string&, int, const std::string&, const std::string&,
+                    cosmo::service::AlarmReviewRecord&),
+               override);
+    MAKE_MOCK1(QueryOverviewStats, cosmo::service::AlarmOverviewStats(int), override);
     MAKE_MOCK1(Insert, bool(cosmo::AlarmRecordUnit&), override);
     MAKE_MOCK1(InsertFace, bool(cosmo::AlarmRecordUnit&), override);
     MAKE_MOCK2(QueryFace, std::vector<cosmo::MsgEventUnit>(cosmo::MsgConditionEvent&, int64_t&), override);

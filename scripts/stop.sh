@@ -4,6 +4,13 @@ IFS=$' \t\n'
 PATH='/usr/sbin:/usr/bin:/sbin:/bin'
 export IFS PATH
 
+# Derive the managed roots from this script's own location so a caller that
+# only exports INSTALLPATH (or nothing) still stops the right instance.
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd -P)"
+COSMO_INSTALL_DIR="${COSMO_INSTALL_DIR:-${INSTALLPATH:-$(cd "${SCRIPT_DIR}/.." && pwd -P)}}"
+COSMO_DATA_DIR="${COSMO_DATA_DIR:-${COSMO_INSTALL_DIR}}"
+export COSMO_INSTALL_DIR COSMO_DATA_DIR
+
 # Give cosmo-engine enough time to leave its HTTP loop, disable the hardware
 # watchdog, and drain managed workers before falling back to SIGKILL.
 graceful_timeout="${COSMO_STOP_TIMEOUT_SECONDS:-15}"
@@ -15,22 +22,42 @@ if [ "$graceful_timeout" -lt 1 ] || [ "$graceful_timeout" -gt 60 ]; then
 fi
 
 process_ids() {
-    if [ "$1" = cosmo-runtime ]; then
+    local name="$1" pid cmd found=1
+    if [ "$name" = cosmo-runtime ]; then
         # runtime_supervisor.py sets this Linux comm name before spawning any
         # children. Do not match/kill unrelated Python processes.
         pgrep -x cosmo-runtime
-    else
-        pidof "$1"
+        return
     fi
+
+    case "$name" in
+        nginx|srs)
+            # Only touch instances started from this installation. Unrelated
+            # nginx/SRS services on a shared host must survive a Cosmo restart.
+            for pid in $(pgrep -x "$name" 2>/dev/null || true); do
+                cmd=$(tr '\0' ' ' < "/proc/${pid}/cmdline" 2>/dev/null || true)
+                case "$cmd" in
+                    *"${COSMO_INSTALL_DIR}"*|*"${COSMO_DATA_DIR}"*)
+                        echo "$pid"
+                        found=0
+                        ;;
+                esac
+            done
+            ;;
+        *)
+            pidof "$name"
+            ;;
+    esac
 }
 
 wait_for_exit() {
-    local timeout="$1" elapsed=0 proc any_running
+    local timeout="$1" elapsed=0 proc any_running pids
     shift
     while true; do
         any_running=0
         for proc in "$@"; do
-            if process_ids "$proc" >/dev/null 2>&1; then
+            pids="$(process_ids "$proc" 2>/dev/null || true)"
+            if [ -n "$pids" ]; then
                 any_running=1
                 break
             fi

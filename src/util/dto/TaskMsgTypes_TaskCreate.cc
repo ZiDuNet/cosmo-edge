@@ -87,6 +87,7 @@ void from_json(const nlohmann::json& j, MsgMatchInfo& v) {
     JSON_OPT(j, v, setPicCount);
     JSON_OPT(j, v, matchId);
     JSON_OPT(j, v, matchDegree);
+    JSON_OPT(j, v, similarity);
     JSON_OPT(j, v, groupId);
     JSON_OPT(j, v, groupName);
     JSON_OPT(j, v, matched);
@@ -100,6 +101,8 @@ void to_json(nlohmann::json& j, const MsgMatchInfo& v) {
     j["setPicCount"] = v.setPicCount;
     j["matchId"]     = v.matchId;
     j["matchDegree"] = v.matchDegree;
+    if (v.similarity >= 0.0f)
+        j["similarity"] = v.similarity;
     j["groupId"]     = v.groupId;
     j["groupName"]   = v.groupName;
     j["matched"]     = v.matched;

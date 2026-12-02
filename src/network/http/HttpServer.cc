@@ -667,7 +667,11 @@ bool HttpServer::Initialize(const std::string& host_ip, int port, DispatcherFact
         return false;
     }
 
-    constexpr int kThreadNum        = 4;
+    // Preview creation waits for the upstream demuxer and first frame, so a
+    // 9/16-tile wall can hold one handler per tile for several seconds. Four
+    // handlers made heartbeat and navigation requests queue behind those
+    // waits and time out, which the player interprets as a dead stream.
+    constexpr int kThreadNum        = 32;
     bool is_thread_pool_initialized = false;
     try {
         is_thread_pool_initialized = thread_pool_.Initialize(kThreadNum, this, dispatcher_factory_);

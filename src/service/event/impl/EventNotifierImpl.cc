@@ -3,6 +3,7 @@
 #include "service/event/impl/EventNotifierImpl.h"
 
 #include <future>
+#include <cstdlib>
 
 #include "App.h"
 #include "util/JsonStructUtil.h"
@@ -19,6 +20,38 @@ namespace {
 }  // namespace
 
 static const std::string kWebSocketUrl{"/wsInterface/requestEventResult"};
+static const std::string kZlmRelayPrefix{"/wsInterface/live/"};
+
+std::string ZlmWebSocketUrl(std::string_view stream_path) {
+    std::string base = "http://127.0.0.1:18090";
+    if (const char* configured = std::getenv("COSMO_ZLM_EDGE_HTTP_BASE");
+        configured && *configured) {
+        base = configured;
+    }
+    if (base.rfind("https://", 0) == 0) {
+        base.replace(0, 8, "wss://");
+    } else if (base.rfind("http://", 0) == 0) {
+        base.replace(0, 7, "ws://");
+    }
+    while (!base.empty() && base.back() == '/') {
+        base.pop_back();
+    }
+    return base + "/live/" + std::string(stream_path);
+}
+
+bool IsSafeStreamPath(std::string_view path) {
+    if (path.empty()) {
+        return false;
+    }
+    for (const char ch : path) {
+        const bool safe = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                          (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+        if (!safe) {
+            return false;
+        }
+    }
+    return path.find("..") == std::string_view::npos;
+}
 
 // ---------------------------------------------------------------------------
 // Construction / Destruction
@@ -135,6 +168,50 @@ void EventNotifierImpl::InitWebSocketServer(const std::function<void(std::string
          // open
          [this](auto ws, auto req) {
              LOG_INFO("Recv a websocket request, host: {}", req->getHeader("host"));
+             const std::string url(req->getUrl());
+             if (url.rfind(kZlmRelayPrefix, 0) == 0) {
+                 std::string stream_path = url.substr(kZlmRelayPrefix.size());
+                 const auto query_pos   = stream_path.find('?');
+                 if (query_pos != std::string::npos) {
+                     stream_path.resize(query_pos);
+                 }
+                 if (!IsSafeStreamPath(stream_path)) {
+                     LOG_WARN("ZLM WS relay rejected invalid path: {}", stream_path);
+                     ws->end(1008, "invalid stream");
+                     return;
+                 }
+                 auto* loop = loop_;
+                 auto state = std::make_shared<WsRelayState>();
+                 state->ws  = ws;
+                 auto relay = std::make_shared<ZlmWsRelay>(
+                     ZlmWebSocketUrl(stream_path),
+                     [loop, state](std::string data) {
+                         if (!loop) {
+                             return;
+                         }
+                         loop->defer([state, data = std::move(data)]() {
+                             if (!state->closed && state->ws) {
+                                 state->ws->send(data, uWS::OpCode::BINARY);
+                             }
+                         });
+                     },
+                     [loop, state]() {
+                         if (!loop) {
+                             return;
+                         }
+                         loop->defer([state]() {
+                             if (state->closed || !state->ws) {
+                                 return;
+                             }
+                             state->closed = true;
+                             state->ws->end(1011, "upstream closed");
+                         });
+                     });
+                 ws_relays_[ws] = WsRelayEntry{state, relay};
+                 relay->Start();
+                 LOG_INFO("ZLM WS relay started: {}", stream_path);
+                 return;
+             }
              ws_connections_[cosmo::util::ToLower(req->getUrl())].push_back(ws);
              ++ws_connection_count_;
              has_ws_connection_.store(true, std::memory_order_release);
@@ -151,6 +228,14 @@ void EventNotifierImpl::InitWebSocketServer(const std::function<void(std::string
          [this](auto* closed_ws, int code, std::string_view message) {
              LOG_INFO("A websocket disconnect, code:{}, message: \"{}\"", code,
                       message.data() ? message : std::string_view{});
+             auto relay_it = ws_relays_.find(closed_ws);
+             if (relay_it != ws_relays_.end()) {
+                 relay_it->second.state->closed = true;
+                 relay_it->second.relay->Stop();
+                 ws_relays_.erase(relay_it);
+                 LOG_INFO("{}", "ZLM WS relay closed");
+                 return;
+             }
              for (auto& it_map : ws_connections_) {
                  auto it_vec = find(it_map.second.begin(), it_map.second.end(), closed_ws);
                  if (it_vec != it_map.second.end()) {
@@ -229,6 +314,16 @@ void EventNotifierImpl::SendWebSocketMsgOnLoop(std::string_view url, std::string
 }
 
 void EventNotifierImpl::CloseWebSocketServerOnLoop() {
+    auto relays = std::move(ws_relays_);
+    ws_relays_.clear();
+    for (auto& [ws, entry] : relays) {
+        if (entry.state) {
+            entry.state->closed = true;
+        }
+        if (entry.relay) {
+            entry.relay->Stop();
+        }
+    }
     auto connections     = std::move(ws_connections_);
     ws_connection_count_ = 0;
     has_ws_connection_.store(false, std::memory_order_release);

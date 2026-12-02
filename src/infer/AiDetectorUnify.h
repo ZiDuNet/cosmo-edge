@@ -8,6 +8,7 @@
 #include "infer/AiComponment.h"
 #include "media/VideoFrame.h"
 #include "nn/utils/default_component.h"
+#include "nn/utils/profiler.h"
 
 namespace cosmo {
 class AiDetectorUnify {
@@ -43,6 +44,7 @@ private:
     std::string cfg_path_;
     std::string model_path_;
     std::vector<std::string> labels_;
+    std::unique_ptr<cosmo::nn::IProfiler> profiler_;
     std::unique_ptr<cosmo::nn::DefaultComponent> detector_;
 };
 

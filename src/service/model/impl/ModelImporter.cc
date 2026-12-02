@@ -17,6 +17,7 @@
 #include <system_error>
 
 #include "nlohmann/json.hpp"
+#include "service/model/ModelFormat.h"
 #include "service/model/impl/ModelConfigParser.h"
 #include "util/ArchiveListingValidator.h"
 #include "util/ErrorCode.h"
@@ -325,15 +326,10 @@ util::ErrorEnum ModelImportExporter::ImportDirectoryArchive(const std::string& t
         }
 
         // Must have a model file (extension depends on platform)
-        bool has_model = fs::exists(sub_dir + "/model" + std::string(cosmo::util::kModelFileExt));
-        if (!has_model) {
-            has_model =
-                std::any_of(fs::directory_iterator(sub_dir), fs::directory_iterator(), [](const auto& f) {
-                    return f.path().extension() == cosmo::util::kModelFileExt ||
-                           f.path().extension() == ".bmodel" || f.path().extension() == ".onnx" ||
-                           f.path().extension() == ".rknn";
-                });
-        }
+        const bool has_model =
+            std::any_of(fs::directory_iterator(sub_dir), fs::directory_iterator(), [](const auto& f) {
+                return f.is_regular_file() && IsModelPayload(FormatFromPath(f.path().string()));
+            });
         if (!has_model) {
             LOG_WARN("[ImportModel] Skipping directory without model file: {}", sub_dir_name);
             continue;
@@ -461,8 +457,7 @@ util::ErrorEnum ModelImportExporter::ImportModel(const std::string& archivePath)
         for (const auto& f : fs::directory_iterator(temp_dir)) {
             if (!f.is_regular_file())
                 continue;
-            auto ext = f.path().extension().string();
-            if (ext == cosmo::util::kModelFileExt || ext == ".bmodel" || ext == ".onnx" || ext == ".rknn") {
+            if (IsModelPayload(FormatFromPath(f.path().string()))) {
                 flat_structure = true;
                 break;
             }

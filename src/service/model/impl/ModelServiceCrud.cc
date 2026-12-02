@@ -16,6 +16,8 @@
 #include <sstream>
 
 #include "nlohmann/json.hpp"
+#include "nn/backend/backend_registry.h"
+#include "nn/utils/yolo26_output_layout.h"
 #include "service/algorithm/IAlgorithmQuery.h"
 #include "service/camera/ICameraTaskConfig.h"
 #include "service/model/impl/ModelConfigParser.h"
@@ -134,13 +136,75 @@ void ModelServiceImpl::ValidateModelOutputFormat(const nlohmann::json& doc) {
                     reject = true;
                     break;
                 }
+                // YOLO26 end-to-end exports are [1, top_k, 6] and look like a
+                // 2-class raw YOLOv8 tensor to a shallow shape check. Mixing
+                // the two is a common silent failure: the task starts but
+                // produces no usable detections.
+                if (shape.size() == 3 && shape[1] > 0 && shape[1] <= 1000 &&
+                    (shape[2] == 6 || shape[2] == 7)) {
+                    reject = true;
+                    break;
+                }
             }
         }
         if (reject) {
             throw cosmo::util::ErrorMessage(
                 cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
                 "当前模型输出格式与 yolov8/yolov9/yolov11/yolov12 "
-                "检测模型不匹配，请确认选择的是检测模型而不是分类模型。添加不成功");
+                "检测模型不匹配；若输出为 [1, top_k, 6]，请选择 yolo26_det。添加不成功");
+        }
+    } else if (model_type == "yolo26_det") {
+        bool reject = (outputs.size() != 1);
+        if (!reject) {
+            const auto shape = get_shape(outputs[0]);
+            reject = cosmo::nn::ResolveYolo26OutputLayout(shape) ==
+                     cosmo::nn::Yolo26OutputLayout::kInvalid;
+        }
+        if (reject) {
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                "当前模型输出格式与 yolo26_det 不匹配（期望端到端 [1, top_k, 6] 或原始 "
+                "[1, 4+类别数, 候选框数]）。添加不成功");
+        }
+    } else if (model_type == "classify") {
+        bool reject = (outputs.size() != 1);
+        if (!reject) {
+            const auto shape = get_shape(outputs[0]);
+            reject = shape.size() != 2 || shape.back() <= 1;
+        }
+        if (reject) {
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                "当前模型输出格式与 classify 分类模型不匹配（期望 [1, 类别数]）。添加不成功");
+        }
+    } else if (model_type == "keypoints") {
+        bool reject = (outputs.size() != 1);
+        if (!reject) {
+            const auto shape = get_shape(outputs[0]);
+            reject = shape.size() != 2 || shape.back() < 4 || (shape.back() % 2) != 0;
+        }
+        if (reject) {
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                "当前模型输出格式与 keypoints 关键点模型不匹配（期望 [1, 2*关键点数]）。添加不成功");
+        }
+    } else if (model_type == "ocr") {
+        bool reject = (outputs.size() != 1);
+        int class_count = 0;
+        if (!reject) {
+            const auto shape = get_shape(outputs[0]);
+            reject = shape.size() != 3 || shape.back() <= 1;
+            class_count = shape.empty() ? 0 : shape.back();
+        }
+        if (!reject && firstModel.contains("params") && firstModel["params"].is_object() &&
+            firstModel["params"].contains("ctc_class_count") &&
+            firstModel["params"]["ctc_class_count"].is_number_integer()) {
+            reject = firstModel["params"]["ctc_class_count"].get<int>() != class_count;
+        }
+        if (reject) {
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                "当前模型输出格式与 OCR 模型不匹配，或字符表类别数与输出不一致。添加不成功");
         }
     } else if (model_type == "yolo26_obb_det") {
         // End-to-end OBB: single output with shape [1, top_k, 7]
@@ -154,6 +218,24 @@ void ModelServiceImpl::ValidateModelOutputFormat(const nlohmann::json& doc) {
                 cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
                 "当前模型输出格式与 yolo26_obb_det 旋转框检测模型不匹配（期望单输出 [1, top_k, "
                 "7]）。添加不成功");
+        }
+    } else if (model_type == "dfine_det" || model_type == "dfine") {
+        // D-FINE exports labels [1,N], boxes [1,N,4] and scores [1,N].
+        bool reject     = (outputs.size() != 3);
+        int box_outputs = 0;
+        if (!reject) {
+            for (const auto& out : outputs) {
+                const auto shape = get_shape(out);
+                if (shape.size() == 3 && shape.back() == 4)
+                    ++box_outputs;
+            }
+            reject = box_outputs != 1;
+        }
+        if (reject) {
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                "当前模型输出格式与 D-FINE 检测模型不匹配（期望 labels、boxes、scores 三个输出，"
+                "其中 boxes 为 [1, N, 4]）。添加不成功");
         }
     }
 }
@@ -230,6 +312,36 @@ cosmo::util::ErrorEnum ModelServiceImpl::SaveModelConfig(const std::string& mode
 
     // Validate model output format (throws cosmo::util::ErrorMessage on failure)
     ValidateModelOutputFormat(doc);
+
+    std::string requested_engine;
+    if (doc.contains("infer_engine") && doc["infer_engine"].is_string()) {
+        requested_engine = doc["infer_engine"].get<std::string>();
+    }
+    if (requested_engine.empty() && doc.contains("infer_device") &&
+        doc["infer_device"].is_string()) {
+        requested_engine = doc["infer_device"].get<std::string>();
+    }
+    if (!requested_engine.empty() && requested_engine != "auto" &&
+        requested_engine != "default") {
+        cosmo::nn::DeviceType requested_device{};
+        if (!cosmo::nn::DeviceFromName(requested_engine, &requested_device)) {
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                ("未知推理引擎: " + requested_engine).c_str());
+        }
+        if (!cosmo::nn::BackendAvailable(requested_device)) {
+            std::string reason = "当前硬件或运行时不可用";
+            for (const auto& backend : cosmo::nn::ListBackends()) {
+                if (backend.device == requested_device) {
+                    reason = backend.detail;
+                    break;
+                }
+            }
+            throw cosmo::util::ErrorMessage(
+                cosmo::util::make_error_condition(cosmo::util::ErrorEnum::ParameterException),
+                ("推理引擎 " + requested_engine + " 在本机不可用，禁止保存: " + reason).c_str());
+        }
+    }
 
     if (!cosmo::util::WriteFileAtomically(config_path, configJson)) {
         return cosmo::util::ErrorEnum::SysErr;
@@ -340,9 +452,7 @@ cosmo::util::ErrorEnum ModelServiceImpl::UpdateModel(const std::string& modelCod
             firstModel["name"] = modelName;
         }
 
-        if (!description.empty()) {
-            firstModel["description"] = description;
-        }
+        firstModel["description"] = description;
 
         if (max_batch > 0) {
             firstModel["max_batch"] = max_batch;
@@ -352,6 +462,7 @@ cosmo::util::ErrorEnum ModelServiceImpl::UpdateModel(const std::string& modelCod
         return cosmo::util::ErrorEnum::InvalidParam;
     }
 
+    doc["description"] = description;
     std::string json_content = doc.dump();
 
     std::ofstream file(config_path);

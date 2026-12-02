@@ -67,12 +67,14 @@ bool AiVideoQuality::Start() {
 }
 
 bool AiVideoQuality::AiSdkInit() {
-    action_status = util::ErrorEnum::NotImplement;
+    // The diagnosis SDK is not part of this build. Treat the action as a
+    // pass-through instead of failing the action graph and dropping frames.
+    action_status = util::ErrorEnum::Success;
     if (!unsupported_reported_.exchange(true, std::memory_order_relaxed)) {
-        LOG_WARN("{}[{} {}] Video quality analysis is not implemented; frames will be dropped", kTag,
+        LOG_WARN("{}[{} {}] Video quality analysis is not implemented; frames will pass through", kTag,
                  GetTaskId(), GetFlowActionId());
     }
-    return false;
+    return true;
 }
 
 bool AiVideoQuality::AnalysisKey(const MsgDynamicKeyValue& param) {
@@ -173,8 +175,16 @@ bool AiVideoQuality::SetArea(const std::string& /*channel_id*/, const std::strin
     return true;
 }
 
-void AiVideoQuality::HandFrame(AlgDataPtr /*in_data*/) {
+void AiVideoQuality::HandFrame(AlgDataPtr in_data) {
+    if (!in_data) {
+        action_status = util::ErrorEnum::FlowDataInvalid;
+        return;
+    }
     static_cast<void>(AiSdkInit());
+    action_status = util::ErrorEnum::Success;
+    if (distributor) {
+        distributor->DistributorData(AlgDataCopy(in_data));
+    }
 }
 
 MsgOverviewMem AiVideoQuality::GetOverviewInfo(const std::string& /*channel_id*/,

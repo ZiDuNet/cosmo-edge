@@ -59,6 +59,7 @@ add_library(cosmo_util OBJECT
     dto/EventMsgTypes.cc
     dto/ClientMsgEvent.cc
     dto/CameraMsgTypes.cc
+    dto/CameraRuntimeTypes.cc
     dto/TaskMsgTypes.cc
     dto/TaskMsgTypes_TaskCreate.cc
     dto/TaskMsgTypes_PicTask.cc

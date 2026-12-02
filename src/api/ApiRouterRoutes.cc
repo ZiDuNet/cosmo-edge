@@ -6,13 +6,21 @@
 #include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
 #include <utility>
 
 #include "api/ApiRouter.h"
 #include "api/ApiRouterInternal.h"
+#include "flow/qwen3vl/CloudVlmScheduler.h"
+#include "infer/WorkerBudget.h"
+#include "media/VideoDecoder.h"
 #include "nlohmann/json.hpp"
+#include "nn/backend/backend_registry.h"
 #include "service/detail/ServiceRegistry.h"
+#include "service/ai/IInferPoolService.h"
+#include "service/model/ICloudModelService.h"
 #include "service/network/IAuthService.h"
+#include "service/system/ISystemOperationService.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
 #include "util/RuntimeIsolation.h"
@@ -90,6 +98,34 @@ namespace {
         return true;
     }
 
+    bool ContainsAny(const std::string& haystack, std::initializer_list<const char*> needles) {
+        for (const char* needle : needles) {
+            if (haystack.find(needle) != std::string::npos) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    std::string OkJson(nlohmann::json data) {
+        nlohmann::json response;
+        response["resCode"] = kServerRspSuccess;
+        response["resData"] = std::move(data);
+        response["resMsg"]  = nlohmann::json::array(
+            {{{"msgCode", "0"}, {"messageKey", "api.error.Success"}, {"msgText", "操作成功"}}});
+        return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::ignore);
+    }
+
+    std::string ErrorJson(const std::string& message, int code = 1) {
+        nlohmann::json response;
+        response["resCode"] = kServerRspFailed;
+        response["resData"] = nullptr;
+        response["resMsg"]  = nlohmann::json::array({{{"msgCode", std::to_string(code)},
+                                                      {"messageKey", "api.error.InvalidArgument"},
+                                                      {"msgText", message}}});
+        return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::ignore);
+    }
+
 }  // namespace
 
 void ApiRouter::RegisterModelRoutes() {
@@ -129,6 +165,335 @@ void ApiRouter::RegisterModelRoutes() {
                 GetMessageFrom(), *model_handler_, jsonStr, errc);
         }};
     file_download_routes_.insert(util::ToLower("/gtw/cwai/atomic/model/exportConfig"));
+
+    // ── Cloud model registry (OpenAI-compatible providers) ───────────────
+    auto cloud_json_route = [](const char* route, InterfaceMsgMapUnit::Handler handler) {
+        return std::make_pair(util::ToLower(route), InterfaceMsgMapUnit{kAuth, std::move(handler)});
+    };
+    auto cloud_service = []() -> service::ICloudModelService& {
+        return service::ServiceRegistry::Instance().Get<service::ICloudModelService>();
+    };
+    auto parse_body = [](const std::string& body) { return nlohmann::json::parse(body.empty() ? "{}" : body); };
+
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/providers/list", [cloud_service](const std::string&, std::error_condition& errc) {
+            try {
+                nlohmann::json result;
+                result["list"] = cloud_service().ListProviders();
+                result["metrics"] = cloud_service().Metrics();
+                errc = util::ErrorEnum::Success;
+                return OkJson(std::move(result));
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InternalError;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/providers/save",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                auto info = parse_body(body).get<service::CloudProviderInfo>();
+                bool created = false;
+                errc = cloud_service().SaveProvider(info, created);
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("保存 Provider 失败");
+                return OkJson({{"created", created}, {"id", info.id}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/providers/delete",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                errc = cloud_service().DeleteProvider(id);
+                if (errc == util::ErrorEnum::ExistedId)
+                    return ErrorJson("该 Provider 仍被云端模型引用，不能删除");
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("Provider 不存在或删除失败");
+                return OkJson({{"id", id}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/providers/test",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                auto result = cloud_service().TestProvider(id);
+                errc = util::ErrorEnum::Success;
+                return OkJson(result);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/providers/testConfig",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                auto info = parse_body(body).get<service::CloudProviderInfo>();
+                auto result = cloud_service().TestProviderConfig(info);
+                errc = util::ErrorEnum::Success;
+                return OkJson(result);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/providers/models",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                auto result = cloud_service().ListProviderModels(id);
+                errc = util::ErrorEnum::Success;
+                return OkJson(result);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/models/list",
+        [cloud_service](const std::string&, std::error_condition& errc) {
+            try {
+                errc = util::ErrorEnum::Success;
+                return OkJson({{"list", cloud_service().ListModels()}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InternalError;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/models/save",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                auto info = parse_body(body).get<service::CloudModelInfo>();
+                bool created = false;
+                errc = cloud_service().SaveModel(info, created);
+                if (errc == util::ErrorEnum::NoSuchId)
+                    return ErrorJson("Provider 不存在");
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("保存云端模型失败");
+                return OkJson({{"created", created}, {"atomic_code", info.atomic_code}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/models/delete",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto code = parse_body(body).value("atomic_code", std::string{});
+                errc = cloud_service().DeleteModel(code);
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("云端模型不存在或删除失败");
+                return OkJson({{"atomic_code", code}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/models/test",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto code = parse_body(body).value("atomic_code", std::string{});
+                auto result = cloud_service().TestModel(code);
+                errc = util::ErrorEnum::Success;
+                return OkJson(result);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/metrics", [cloud_service](const std::string&, std::error_condition& errc) {
+            errc = util::ErrorEnum::Success;
+            auto metrics = cloud_service().Metrics();
+            metrics["scheduler"] = CloudVlmScheduler::Instance().Metrics();
+            return OkJson(std::move(metrics));
+        }));
+
+    // ── Cloud inference workbench: one-shot inference, patrol, annotation ──
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/infer",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto doc = parse_body(body);
+                service::CloudInferRequest request;
+                request.atomic_code  = doc.value("atomic_code", std::string{});
+                request.camera_id    = doc.value("camera_id", std::string{});
+                request.image_url    = doc.value("image_url", std::string{});
+                request.image_base64 = doc.value("image_base64", std::string{});
+                request.prompt       = doc.value("prompt", std::string{});
+                request.json_mode    = doc.value("json_mode", true);
+                request.wait_ms      = doc.value("wait_ms", 0);
+                auto result          = cloud_service().Infer(request);
+                errc                 = util::ErrorEnum::Success;
+                return OkJson(result);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/studio/overview",
+        [cloud_service](const std::string&, std::error_condition& errc) {
+            errc = util::ErrorEnum::Success;
+            return OkJson(cloud_service().StudioOverview());
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/patrol/list",
+        [cloud_service](const std::string&, std::error_condition& errc) {
+            errc = util::ErrorEnum::Success;
+            return OkJson({{"list", cloud_service().ListPatrolTasks()}});
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/patrol/save",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                auto info = parse_body(body).get<service::CloudPatrolTask>();
+                bool created = false;
+                errc = cloud_service().SavePatrolTask(info, created);
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("保存巡检任务失败");
+                return OkJson({{"created", created}, {"id", info.id}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/patrol/delete",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                errc = cloud_service().DeletePatrolTask(id);
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("巡检任务不存在或删除失败");
+                return OkJson({{"id", id}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/patrol/run",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                std::string error;
+                auto result = cloud_service().RunPatrolTask(id, &error);
+                errc = util::ErrorEnum::Success;
+                return OkJson(result);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/patrol/results",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto doc = parse_body(body);
+                errc = util::ErrorEnum::Success;
+                return OkJson({{"list", cloud_service().ListPatrolResults(
+                                           doc.value("task_id", std::string{}),
+                                           doc.value("limit", 50))}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/annotation/list",
+        [cloud_service](const std::string&, std::error_condition& errc) {
+            errc = util::ErrorEnum::Success;
+            return OkJson({{"list", cloud_service().ListAnnotationProjects()}});
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/annotation/save",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                auto info = parse_body(body).get<service::CloudAnnotationProject>();
+                bool created = false;
+                errc = cloud_service().SaveAnnotationProject(info, created);
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("保存标注项目失败");
+                return OkJson({{"created", created}, {"id", info.id}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/annotation/delete",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                errc = cloud_service().DeleteAnnotationProject(id);
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("标注项目不存在或删除失败");
+                return OkJson({{"id", id}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/annotation/capture",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto id = parse_body(body).value("id", std::string{});
+                std::string error;
+                auto sample = cloud_service().CaptureAnnotation(id, &error);
+                errc = util::ErrorEnum::Success;
+                return OkJson(sample);
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/annotation/samples",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto doc = parse_body(body);
+                errc = util::ErrorEnum::Success;
+                return OkJson({{"list", cloud_service().ListAnnotationSamples(
+                                           doc.value("project_id", std::string{}),
+                                           doc.value("status", std::string{}),
+                                           doc.value("limit", 100))}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
+    url_map_.insert(cloud_json_route(
+        "/gtw/cwai/atomic/model/cloud/annotation/review",
+        [cloud_service, parse_body](const std::string& body, std::error_condition& errc) {
+            try {
+                const auto doc = parse_body(body);
+                errc = cloud_service().ReviewAnnotationSample(
+                    doc.value("project_id", std::string{}),
+                    doc.value("sample_id", std::string{}),
+                    doc.value("status", std::string{}),
+                    doc.value("note", std::string{}));
+                if (errc != util::ErrorEnum::Success)
+                    return ErrorJson("标注样本不存在或审核失败");
+                return OkJson({{"ok", true}});
+            } catch (const std::exception& exception) {
+                errc = util::ErrorEnum::InvalidParam;
+                return ErrorJson(exception.what());
+            }
+        }));
 }
 
 void ApiRouter::RegisterScheduleRoutes() {
@@ -144,9 +509,23 @@ void ApiRouter::RegisterEventRoutes() {
     // ── Event ──────────────────────────────────────────────────────────
     ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, Page);
     ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, Delete);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, SetReview);
     ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, LayaReviewPage);
     ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, ExportAlarm);
     ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, QueryPassengerFlowNumber);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationPage);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationUnread);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationMarkRead);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationMarkAllRead);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationClear);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationChannelList);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationChannelSave);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationChannelDelete);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationPolicyList);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationPolicySave);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationPolicyDelete);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationDeliveryPage);
+    ROUTE("/gtw/cwai/Event/", kAuth, event_handler_, Event, NotificationOverview);
 }
 
 void ApiRouter::RegisterCameraRoutes() {
@@ -156,6 +535,9 @@ void ApiRouter::RegisterCameraRoutes() {
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, OnvifProbe);
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, OnvifGet);
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, OnvifSave);
+    ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, GuangtieRegions);
+    ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, GuangtieCameras);
+    ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, GuangtieImport);
     // ── Camera ──────────────────────────────────────────────────────────
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, Add);
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, Update);
@@ -165,6 +547,17 @@ void ApiRouter::RegisterCameraRoutes() {
     ROUTE_CONTEXT("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, AddVideo);
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, GetPicture);
     ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, QueryUsbCameraList);
+    ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, RuntimeStatus);
+    ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, RuntimeStatusPage);
+    ROUTE("/gtw/cwai/Camera/", kAuth, camera_handler_, camera, SelfCheck);
+
+    // ── Camera group tree ───────────────────────────────────────────────
+    ROUTE("/gtw/cwai/CameraGroup/", kAuth, camera_handler_, cameragroup, List);
+    ROUTE("/gtw/cwai/CameraGroup/", kAuth, camera_handler_, cameragroup, Add);
+    ROUTE("/gtw/cwai/CameraGroup/", kAuth, camera_handler_, cameragroup, Update);
+    ROUTE("/gtw/cwai/CameraGroup/", kAuth, camera_handler_, cameragroup, Delete);
+    ROUTE("/gtw/cwai/CameraGroup/", kAuth, camera_handler_, cameragroup, Assign);
+    ROUTE("/gtw/cwai/CameraGroup/", kAuth, camera_handler_, cameragroup, Sort);
 }
 
 void ApiRouter::RegisterTaskRoutes() {
@@ -192,6 +585,7 @@ void ApiRouter::RegisterSystemRoutes() {
     // ── System ──────────────────────────────────────────────────────────
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryDeviceInfo);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryHardwareResource);
+    ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryRuntimeMetrics);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryTime);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, NTPDate);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, ModifyTime);
@@ -219,7 +613,114 @@ void ApiRouter::RegisterSystemRoutes() {
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryDebugMode);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, ModifyShiledActions);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryShiledActions);
+
+    // Inference worker governor: read or update the process-wide worker budget.
+    url_map_[util::ToLower("/gtw/cwai/System/InferenceScheduler")] = {
+        kAuth, [](const std::string& jsonStr, std::error_condition& errc) {
+            try {
+                auto request = jsonStr.empty() ? nlohmann::json::object() : nlohmann::json::parse(jsonStr);
+                auto& budget = WorkerBudget::Instance();
+                if (request.contains("maxWorkers") || request.contains("maxWorkersPerModel") ||
+                    request.contains("queueTimeoutMs")) {
+                    const auto current       = budget.Stats();
+                    const size_t max_workers = request.value("maxWorkers", current.capacity);
+                    const size_t per_model   = request.value("maxWorkersPerModel", current.per_model_limit);
+                    const int timeout_ms     = request.value("queueTimeoutMs", current.queue_timeout_ms);
+                    budget.SetLimits(max_workers, per_model, timeout_ms);
+                    budget.SaveToDisk(max_workers, per_model, timeout_ms);
+                    if (service::ServiceRegistry::Instance().Has<service::IInferPoolService>()) {
+                        service::ServiceRegistry::Instance()
+                            .Get<service::IInferPoolService>()
+                            .SetPerModelLimit(per_model);
+                    }
+                }
+
+                const auto stats = budget.Stats();
+                nlohmann::json data;
+                data["maxWorkers"]         = stats.capacity;
+                data["usedWorkers"]        = stats.used;
+                data["waitingRequests"]    = stats.waiting;
+                data["maxWorkersPerModel"] = stats.per_model_limit;
+                data["queueTimeoutMs"]     = stats.queue_timeout_ms;
+                data["evictions"]          = stats.evictions;
+                data["timeouts"]           = stats.timeouts;
+                data["byModel"]            = stats.by_model;
+
+                nlohmann::json response;
+                response["resCode"] = kServerRspSuccess;
+                response["resData"] = std::move(data);
+                response["resMsg"]  = nlohmann::json::array(
+                    {{{"msgCode", "0"}, {"messageKey", "api.error.Success"}, {"msgText", "操作成功"}}});
+                return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::ignore);
+            } catch (const std::exception& error) {
+                errc = std::make_error_condition(std::errc::invalid_argument);
+                nlohmann::json response;
+                response["resCode"] = kServerRspFailed;
+                response["resData"] = nullptr;
+                response["resMsg"]  = nlohmann::json::array({{{"msgCode", "1"},
+                                                              {"messageKey", "api.error.InvalidArgument"},
+                                                              {"msgText", error.what()}}});
+                return response.dump(-1, ' ', false, nlohmann::json::error_handler_t::ignore);
+            }
+        }};
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, ThreadDebugInfo);
+    // Runtime inference backends compiled into this binary and usable on this
+    // host. Lets the UI/ops distinguish "not built" from "built but the host
+    // lacks the accelerator runtime".
+    url_map_[util::ToLower("/gtw/cwai/System/InferenceBackends")] = {
+        kAuth, [](const std::string&, std::error_condition&) {
+            nlohmann::json rows = nlohmann::json::array();
+            for (const auto& backend : nn::ListBackends()) {
+                rows.push_back({{"device", nn::DeviceName(backend.device)},
+                                {"name", backend.name},
+                                {"vendor", backend.vendor},
+                                {"compiled", backend.compiled},
+                                {"hardwarePresent", backend.hardwarePresent},
+                                {"runtimePresent", backend.runtimePresent},
+                                {"available", backend.available},
+                                {"selectable", backend.available},
+                                {"detail", backend.detail}});
+            }
+            const auto host = nn::GetHostPlatformStatus();
+            nlohmann::json host_json{
+                {"architecture", host.architecture},
+                {"os", host.os},
+                {"cpuVendor", host.cpuVendor},
+                {"cpuModel", host.cpuModel},
+                {"nvidiaGpu", host.nvidiaGpu},
+                {"amdGpu", host.amdGpu},
+                {"amdNpu", host.amdNpu},
+                {"intelGpu", host.intelGpu},
+                {"intelNpu", host.intelNpu},
+                {"rockchipNpu", host.rockchipNpu},
+                {"sophonTpu", host.sophonTpu},
+            };
+            const auto decoder_json = [](media::VideoCodecType codec, const char* codec_name) {
+                const auto capability   = media::VideoDecoder::Probe(codec);
+                nlohmann::json backends = nlohmann::json::array();
+                for (const auto& entry : capability.backends) {
+                    backends.push_back({{"mode", entry.mode},
+                                        {"backend", entry.backend},
+                                        {"available", entry.available},
+                                        {"hardware", entry.hardware},
+                                        {"detail", entry.detail}});
+                }
+                return nlohmann::json{{"codec", codec_name},
+                                      {"available", capability.available},
+                                      {"preferredBackend", capability.backend},
+                                      {"implementation", capability.implementation},
+                                      {"detail", capability.detail},
+                                      {"backends", std::move(backends)}};
+            };
+            nlohmann::json decoders = nlohmann::json::array();
+            decoders.push_back(decoder_json(media::VideoCodecType::kH264, "h264"));
+            decoders.push_back(decoder_json(media::VideoCodecType::kH265, "h265"));
+            auto video_decoder = decoders.front();
+            return OkJson({{"backends", std::move(rows)},
+                           {"host", std::move(host_json)},
+                           {"videoDecoder", std::move(video_decoder)},
+                           {"videoDecoders", std::move(decoders)}});
+        }};
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryPopUpParam);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, SetPopUpParam);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, QueryHttpInterfaceParam);
@@ -236,6 +737,128 @@ void ApiRouter::RegisterSystemRoutes() {
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, DebugQuit);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, DebugSystemMem);
     ROUTE("/gtw/cwai/System/", kAuth, system_handler_, System, Dict);
+
+    // Account and role management (administrator only). These routes are
+    // intentionally small admin operations rather than a second auth stack.
+    url_map_[util::ToLower("/gtw/cwai/Auth/User/List")] = {
+        kAuth, [](const std::string&, std::error_condition& errc) {
+            if (!service::ServiceRegistry::Instance().Has<service::IAuthService>()) {
+                errc = util::ErrorEnum::ServiceNotInit;
+                return ErrorJson("Authentication service is not initialized");
+            }
+            auto& auth           = service::ServiceRegistry::Instance().Get<service::IAuthService>();
+            nlohmann::json users = nlohmann::json::array();
+            for (const auto& account : auth.ListUsers()) {
+                users.push_back({{"user", account.user}, {"role", account.role}});
+            }
+            nlohmann::json data;
+            data["total"] = users.size();
+            data["rows"]  = std::move(users);
+            return OkJson(std::move(data));
+        }};
+    url_map_[util::ToLower("/gtw/cwai/Auth/User/Save")] = {
+        kAuth, [](const std::string& jsonStr, std::error_condition& errc) {
+            if (!service::ServiceRegistry::Instance().Has<service::IAuthService>()) {
+                errc = util::ErrorEnum::ServiceNotInit;
+                return ErrorJson("Authentication service is not initialized");
+            }
+            try {
+                const auto request = nlohmann::json::parse(jsonStr.empty() ? "{}" : jsonStr);
+                const auto user    = request.value("user", std::string{});
+                const auto role    = request.value("role", std::string{"readonly"});
+                const auto passwd  = request.value("passwd", std::string{});
+                auto& auth         = service::ServiceRegistry::Instance().Get<service::IAuthService>();
+                const auto result  = auth.UpsertUser(user, passwd, role);
+                if (result != util::ErrorEnum::Success) {
+                    errc = result;
+                    return ErrorJson("account update failed: " + std::to_string(static_cast<int>(result)),
+                                     static_cast<int>(result));
+                }
+                return OkJson({{"user", user}, {"role", role}});
+            } catch (const std::exception& error) {
+                errc = util::ErrorEnum::ParameterException;
+                return ErrorJson(error.what());
+            }
+        }};
+    url_map_[util::ToLower("/gtw/cwai/Auth/User/Delete")] = {
+        kAuth, [](const std::string& jsonStr, std::error_condition& errc) {
+            if (!service::ServiceRegistry::Instance().Has<service::IAuthService>()) {
+                errc = util::ErrorEnum::ServiceNotInit;
+                return ErrorJson("Authentication service is not initialized");
+            }
+            try {
+                const auto request = nlohmann::json::parse(jsonStr.empty() ? "{}" : jsonStr);
+                const auto user    = request.value("user", std::string{});
+                auto& auth         = service::ServiceRegistry::Instance().Get<service::IAuthService>();
+                const auto result  = auth.DeleteUser(user);
+                if (result != util::ErrorEnum::Success) {
+                    errc = result;
+                    return ErrorJson("account deletion failed: " + std::to_string(static_cast<int>(result)),
+                                     static_cast<int>(result));
+                }
+                return OkJson({{"user", user}});
+            } catch (const std::exception& error) {
+                errc = util::ErrorEnum::ParameterException;
+                return ErrorJson(error.what());
+            }
+        }};
+
+    // Diagnostics bundle: logs plus configuration, produced by the same
+    // bounded snapshot path used by the maintenance page.
+    url_map_[util::ToLower("/gtw/cwai/System/Diagnostics")] = {
+        kAuth, [](const std::string&, std::error_condition& errc) {
+            if (!service::ServiceRegistry::Instance().Has<service::ISystemOperationService>()) {
+                errc = util::ErrorEnum::ServiceNotInit;
+                return ErrorJson("System operation service is not initialized");
+            }
+            std::string file_name;
+            std::string file_url;
+            auto& system_op = service::ServiceRegistry::Instance().Get<service::ISystemOperationService>();
+            errc            = system_op.ExportLogs(file_name, file_url);
+            if (errc != util::ErrorEnum::Success) {
+                return ErrorJson("diagnostics export failed");
+            }
+            return OkJson({{"fileName", file_name}, {"fileUrl", file_url}});
+        }};
+
+    // One-click rollback. The heavy filesystem swap happens before the next
+    // engine start so a running binary is never overwritten in place.
+    url_map_[util::ToLower("/gtw/cwai/System/Rollback")] = {
+        kAuth, [](const std::string& jsonStr, std::error_condition& errc) {
+            try {
+                const auto request       = nlohmann::json::parse(jsonStr.empty() ? "{}" : jsonStr);
+                const bool dry_run       = request.value("dryRun", false);
+                const auto active        = fs::path(path::GetAppBaseDir()).lexically_normal();
+                const auto rollback_root = active.parent_path() / "cosmo-rollback";
+                const bool available     = fs::is_directory(rollback_root) &&
+                                       fs::is_regular_file(rollback_root / "scripts" / "start.sh");
+                if (!available) {
+                    errc = util::ErrorEnum::IDNotExist;
+                    return ErrorJson("no rollback snapshot is available", static_cast<int>(errc.value()));
+                }
+                if (dry_run) {
+                    return OkJson({{"available", true}, {"path", rollback_root.string()}});
+                }
+                if (!service::ServiceRegistry::Instance().Has<service::ISystemOperationService>()) {
+                    errc = util::ErrorEnum::ServiceNotInit;
+                    return ErrorJson("System operation service is not initialized");
+                }
+                const auto flag = fs::path(path::GetBaseDir()) / "rollback.requested";
+                std::ofstream stream(flag, std::ios::out | std::ios::trunc);
+                if (!stream) {
+                    errc = util::ErrorEnum::FileOpenFailed;
+                    return ErrorJson("cannot persist rollback request");
+                }
+                stream << rollback_root.string() << '\n';
+                stream.close();
+                service::ServiceRegistry::Instance().Get<service::ISystemOperationService>().RebootDevice(
+                    "Interface rollback");
+                return OkJson({{"accepted", true}, {"rebootRequired", true}});
+            } catch (const std::exception& error) {
+                errc = util::ErrorEnum::ParameterException;
+                return ErrorJson(error.what());
+            }
+        }};
 }
 
 void ApiRouter::RegisterLibraryRoutes() {
@@ -460,9 +1083,42 @@ bool ApiRouter::CredentialValid(RequestDispatchContext& context, InterfaceMsgAut
     if (!service::ServiceRegistry::Instance().Has<service::IAuthService>()) {
         return false;
     }
-    return service::ServiceRegistry::Instance().Get<service::IAuthService>().ResolvePrincipal(
-               context.credential, context.principal) &&
-           !context.principal.empty();
+    auto& auth = service::ServiceRegistry::Instance().Get<service::IAuthService>();
+    if (!auth.ResolveSession(context.credential, context.principal, context.role) ||
+        context.principal.empty()) {
+        return false;
+    }
+    return AuthorizeRequest(context);
+}
+
+bool ApiRouter::AuthorizeRequest(const RequestDispatchContext& context) const {
+    const auto& role = context.role;
+    if (role.empty() || role == "admin") {
+        return true;
+    }
+
+    const auto route = util::ToLower(context.uri);
+    const bool admin_only =
+        ContainsAny(route, {"/auth/user/", "/system/upgrade", "/system/rollback", "/system/resetsystem",
+                            "/system/installmodelauthorization", "/system/debug", "/system/exportfile"});
+    if (admin_only) {
+        LOG_WARN("Role '{}' denied administrator route {}", role, context.uri);
+        return false;
+    }
+
+    if (role == "operator") {
+        return true;
+    }
+
+    const bool write_operation = ContainsAny(
+        route, {"add",     "update",   "delete", "modify", "set",    "upload",  "install", "reset",
+                "upgrade", "rollback", "start",  "stop",   "enable", "disable", "create",  "remove",
+                "import",  "save",     "switch", "reboot", "cancel", "restore"});
+    if (write_operation) {
+        LOG_WARN("Read-only role denied write route {}", context.uri);
+        return false;
+    }
+    return true;
 }
 
 MessageHandler& ApiRouter::Handler() {

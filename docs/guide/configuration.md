@@ -68,6 +68,43 @@ ${INSTALLPATH}/scripts/run_start.sh start /data/cwaiuserdata/log/logs/INTE_RUN_c
 方式挂载并限制权限，不要把实际凭据写入镜像、Compose 文件或仓库。两个变量均未设置时，
 签名管理平台请求保持禁用；只配置一个变量、使用相对路径或无效文件时，请求会被拒绝。
 
+## Web 登录会话
+
+登录成功后返回的 `mtk` 默认采用 30 天滑动过期：持续使用时会自动续期，引擎重启后仍可恢复。
+会话持久化在 `<数据根>/conf/authSessions.json`，文件权限固定为 `0600`。修改密码或删除用户会
+立即撤销该用户的全部会话。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `COSMO_AUTH_TOKEN_TTL_SECONDS` | `2592000`（30 天） | 登录会话有效期；允许范围 300 秒至 365 天 |
+
+## 广铁平台接入
+
+广铁平台使用 AK/SK 签名，预览地址是分钟级短时 token。运行配置优先读取
+`<数据根>/conf/GuangtieConfig.json`，再用以下环境变量覆盖；不要把真实 AK/SK 写入仓库。
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `COSMO_GUANGTIE_HOST` | `https://www.xianwang.center:8443` | 开放接口地址 |
+| `COSMO_GUANGTIE_AK` | 空 | App Key；未配置时广铁接口返回明确错误 |
+| `COSMO_GUANGTIE_SK` | 空 | App Secret |
+| `COSMO_GUANGTIE_INNER_HOST` | `192.168.0.43:554` | 平台返回的内网取流地址 |
+| `COSMO_GUANGTIE_PUBLIC_HOST` | `www.xianwang.center:554` | 替换后的公网取流地址 |
+| `COSMO_GUANGTIE_TIMEOUT_SECONDS` | `15` | 单次平台请求超时 |
+| `COSMO_GUANGTIE_TOKEN_TTL_SECONDS` | `60` | 本地保守估计的 token 有效期；空闲或失败通道到期后提前续期，活动流不打断 |
+| `COSMO_GUANGTIE_CACHE_TTL_SECONDS` | `300` | 区域和摄像头清单缓存时间 |
+| `COSMO_GUANGTIE_GUARD_INTERVAL_SECONDS` | `15` | 断流巡检间隔 |
+| `COSMO_GUANGTIE_TLS_VERIFY` | `false` | 是否校验证书链；平台私有证书链默认关闭 |
+
+`GuangtieConfig.json` 支持同名驼峰字段（如 `host`、`appKey`、`appSecret`、`innerHost`、
+`publicHost`）以及 `tlsVerify`。平台使用私有证书链时默认关闭 TLS 校验；网络可信且证书
+可验证时可显式开启。短时取流地址在空地址、解复用明确报错、或通道空闲且本地 token
+估计到期时重新签发；正在读取或已打开的流不会因本地 TTL 被主动切换。配置在引擎启动时
+读取，修改后需重启引擎生效。
+
+相机数量默认上限为 32。批量导入广铁摄像头前，如设备容量允许，可通过
+`COSMO_CAMERA_MAX_COUNT` 调整（最大 4096）；达到上限时导入结果会逐台返回失败原因。
+
 ## Sophon 构建配置
 
 芯片型号通过 Compose 服务后的 `--chip <型号>` 传入：
@@ -236,13 +273,40 @@ GPIO 读回只能确认控制侧状态，端子的实际通断或输出电气形
 `scripts/run_start.sh` 设置以下默认值：
 
 ```bash
-COSMO_STREAM_PLAY_MODE=srs
+COSMO_STREAM_PLAY_MODE=srs-flv
 COSMO_STREAM_RTMP_BASE=rtmp://127.0.0.1:1936/live
 COSMO_STREAM_RTC_API_PORT=1985
 COSMO_STREAM_HTTP_PORT=18088
 ```
 
 macOS Preview 覆盖 `COSMO_STREAM_PLAY_MODE=httpflv-srs`，并继续使用 `18088` 播放 HTTP-FLV。
+
+### 预览诊断开关
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `COSMO_PREVIEW_DISABLE_OSD=1` | 关闭 | 跳过算法叠加绘制，只保留缩放和转码，用于判断花屏来自 OSD 还是编码链路 |
+| `COSMO_DUMP_RESIZE=1` | 关闭 | 把前两帧缩放前后的 I420 原始数据写入 `/tmp/resize_<n>_{src,dst}.i420` |
+| `COSMO_PREVIEW_ALG_FPS` | `15` | 算法叠加预览的转码帧率上限（1–30）；性能较弱的设备可下调 |
+
+预览首帧等待时间：无算法预览与算法预览均为 15 秒；冷启动 RTSP 或本地文件不再因为 5 秒预算提前失败。
+
+## 推理 Worker 调度
+
+系统中的 worker 是“已加载模型实例”的并发槽位，不是摄像头线程。接入、解复用、解码和预览各自有独立线程，只有模型推理占用 worker。未被布控引用的模型不会预加载。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `COSMO_INFERENCE_MAX_WORKERS` | 自动（2–8） | 全进程同时驻留的模型实例上限；有 NVIDIA/AMD 设备时通常取 4–8 |
+| `COSMO_INFERENCE_MAX_WORKERS_PER_MODEL` | `4` | 单个模型可占用的实例上限，防止一个模型吃满全局预算 |
+| `COSMO_INFERENCE_QUEUE_TIMEOUT_MS` | `1500` | 全局预算满时单次取实例的等待时间；超时后本次推理请求失败，由上层丢帧或重试 |
+
+也可写入 `<数据根>/config/inference_scheduler.json` 的 `max_workers`、`max_workers_per_model`、
+`queue_timeout_ms`，或通过 `/gtw/cwai/System/InferenceScheduler` 在线读取和修改。
+
+例如配置 8 个模型、2 个 worker：同时只有 2 个模型实例驻留。空闲实例按 LRU 被驱逐并换入新模型；
+正在推理的实例不会被驱逐，其他模型最多等待 1.5 秒，超时则本次请求被拒绝，不会形成无界队列或 OOM。
+需要 8 个模型持续并行时，应提高 worker 上限，或降低单模型实例数和显存/内存占用。
 
 ## CMake Cache 设置
 

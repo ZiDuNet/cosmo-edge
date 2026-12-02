@@ -5,6 +5,7 @@
 #include <algorithm>
 
 #include "flow/channel/VideoEofPolicy.h"
+#include "service/camera/StreamSlotManager.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/event/IEventNotifier.h"
 #include "service/onvif/IOnvifService.h"
@@ -20,6 +21,10 @@ namespace chrono = std::chrono;
 
 static constexpr const char* kTag = "ChannelDemux ";
 namespace cosmo {
+
+namespace {
+    constexpr int64_t kNoFrameReconnectMs = 15000;
+}  // namespace
 
 AlgChannelDemux::~AlgChannelDemux() {
     Stop();
@@ -45,6 +50,10 @@ bool AlgChannelDemux::SetUrl(const std::string& url) {
         return false;
     if (url_ != url) {
         LOG_INFO("{}:{} URL changed", kTag, channel_id_);
+        // Abort an in-flight handshake using the expired URL so the demuxer
+        // can pick up the fresh token immediately instead of blocking for tens
+        // of seconds.
+        demuxer_.InterruptCurrentOpen();
         url_              = url;
         is_url_changed_   = true;
         video_read_count_ = 0;
@@ -100,6 +109,51 @@ bool AlgChannelDemux::SetPollChannel(const std::string& channel_id) {
         poll_channel_id_ = channel_id;
     }
     return true;
+}
+
+void AlgChannelDemux::SetStreamAdmission(bool enabled) {
+    stream_admission_ = enabled;
+}
+
+void AlgChannelDemux::SetPreviewPriority(bool preview) {
+    preview_priority_.store(preview, std::memory_order_release);
+    service::camera::StreamSlotManager::Instance().SetPreviewPriority(channel_id_, preview);
+    if (preview) {
+        demuxer_.InterruptCurrentOpen();
+        retry_now_.store(true, std::memory_order_release);
+    }
+}
+
+void AlgChannelDemux::RequestStreamRetry() {
+    retry_now_.store(true, std::memory_order_release);
+}
+
+void AlgChannelDemux::RequestStreamYield() {
+    demuxer_.InterruptCurrentOpen();
+    yield_requested_.store(true, std::memory_order_release);
+    retry_now_.store(true, std::memory_order_release);
+}
+
+bool AlgChannelDemux::AcquireStreamSlot() {
+    if (!stream_admission_) {
+        return true;
+    }
+    if (slot_held_) {
+        return true;
+    }
+    if (!service::camera::StreamSlotManager::Instance().Acquire(
+            channel_id_, preview_priority_.load(std::memory_order_acquire))) {
+        return false;
+    }
+    slot_held_ = true;
+    return true;
+}
+
+void AlgChannelDemux::ReleaseStreamSlot() {
+    if (slot_held_) {
+        service::camera::StreamSlotManager::Instance().Release(channel_id_);
+        slot_held_ = false;
+    }
 }
 
 void AlgChannelDemux::Start() {
@@ -215,6 +269,7 @@ bool AlgChannelDemux::OpenStream() {
     is_have_report_ = false;
     is_opened_      = true;
     read_frames_    = 0;
+    last_frame_ts_ms_ = util::GetMilliseconds();
     SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxOpened);
     if (!was_repeat) {
         action_status_ = util::ErrorEnum::DemuxStreamStart;
@@ -243,10 +298,12 @@ void AlgChannelDemux::CloseStream() {
     demuxer_.CloseStream(is_need_repeat_);
     if (is_opened_) {
         is_opened_     = false;
+        last_frame_ts_ms_ = 0;
         action_status_ = util::ErrorEnum::DemuxStreamClosed;
         SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxClosed);
         ClearLastFrame();
     }
+    ReleaseStreamSlot();
 }
 
 void AlgChannelDemux::HandleStream() {
@@ -261,7 +318,17 @@ void AlgChannelDemux::HandleStream() {
         }
         return;
     }
-    no_data_count_    = 0;
+    no_data_count_ = 0;
+    const auto last_frame = last_frame_ts_ms_.load(std::memory_order_relaxed);
+    const auto now        = util::GetMilliseconds();
+    if (IsLiveStream() && last_frame > 0 && now - last_frame > kNoFrameReconnectMs) {
+        LOG_WARN("{}:{} No frame for {}ms, closing and reconnecting", kTag, channel_id_,
+                 now - last_frame);
+        is_need_repeat_ = true;
+        SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxReadFailed);
+        action_status_  = util::ErrorEnum::DemuxReadStreamFail;
+        return;
+    }
     auto frame_packet = std::make_shared<media::VideoPacket>();
     duration_stat_.BeginSample();
     auto ret = demuxer_.Demux(frame_packet);
@@ -333,6 +400,7 @@ void AlgChannelDemux::HandleStream() {
     SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxReading);
 
     read_frames_++;
+    last_frame_ts_ms_ = util::GetMilliseconds();
     AlgDataPtr data           = std::make_shared<AlgData>();
     data->dataType            = AlgDataType::ChannelDataOrig;
     data->chanDataOrig.packet = frame_packet;

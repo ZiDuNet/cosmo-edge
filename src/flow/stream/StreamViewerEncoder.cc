@@ -77,6 +77,18 @@ void StreamViewerEncoder::ProcFrame(VideoFramePtr frame) {
                 return;
             }
         }
+        if (frame && (frame->GetPixelFormat() == media::PixelFormat::PIXEL_I420) &&
+            (frame->GetWidth() != static_cast<size_t>(width_) ||
+             frame->GetHeight() != static_cast<size_t>(height_))) {
+            auto& transform = service::ServiceRegistry::Instance().Get<service::IVideoFrameTransform>();
+            auto resized    = transform.Resize(frame, height_, width_);
+            if (!resized) {
+                LOG_WARN("StreamViewerEncoder resize {}x{} -> {}x{} failed", frame->GetWidth(),
+                         frame->GetHeight(), width_, height_);
+                return;
+            }
+            frame = std::move(resized);
+        }
         duration_stat_.BeginSample();
         const auto encodeStart       = std::chrono::steady_clock::now();
         auto packet                  = encoder_->Encode(frame);

@@ -30,6 +30,7 @@ struct BlockOp {
 inline static std::vector<int> g_pool_size = {
     256 * 256 * 3 / 2,
     640 * 640 * 3 / 2,
+    1280 * 720 * 3 / 2,
     2073600,
     media::kVideoDefaultWidth* media::kVideoDefaultHeightAlign * 3 / 2,
     media::kVideoDefaultWidth* media::kVideoDefaultHeightAlign * 3,

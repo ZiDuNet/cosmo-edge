@@ -6,7 +6,10 @@
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
+#include <algorithm>
+
 #include "db/TaskEventDao.h"
+#include "util/TimeUtil.h"
 
 namespace cosmo::test {
 
@@ -256,6 +259,38 @@ TEST_CASE("TaskEventDao: RemoveItems deletes events", "[task-event-dao]") {
     REQUIRE(result.behavior_list[0].id == "e2");
 }
 
+TEST_CASE("TaskEventDao: overview aggregates review states and local daily alarms",
+          "[task-event-dao][overview]") {
+    auto db = MakeTestDb();
+    db::TaskEventDao dao(db);
+
+    const auto now = cosmo::util::GetMilliseconds();
+    auto current   = MakeEvent("current", "cam-1", now);
+    auto yesterday = MakeEvent("yesterday", "cam-1", now - 24LL * 60LL * 60LL * 1000LL);
+    auto old       = MakeEvent("old", "cam-1", now - 10LL * 24LL * 60LL * 60LL * 1000LL);
+    REQUIRE(dao.Insert(current));
+    REQUIRE(dao.Insert(yesterday));
+    REQUIRE(dao.Insert(old));
+
+    REQUIRE(dao.UpdateRecordReview("current", 1, "confirmed", "operator", now));
+    REQUIRE(dao.UpdateRecordReview("yesterday", 2, "false positive", "operator", now));
+    REQUIRE(dao.UpdateRecordReview("old", 3, "ignored", "operator", now));
+
+    const auto stats = dao.QueryOverviewStats(2);
+    REQUIRE(stats.total == 3);
+    REQUIRE(stats.pending_review == 0);
+    REQUIRE(stats.confirmed == 1);
+    REQUIRE(stats.false_positive == 1);
+    REQUIRE(stats.ignored == 1);
+    REQUIRE(stats.daily.size() == 2);
+    int64_t daily_total = 0;
+    for (const auto& day : stats.daily) {
+        daily_total += day.total;
+        REQUIRE_FALSE(day.date.empty());
+    }
+    REQUIRE(daily_total == 2);
+}
+
 TEST_CASE("TaskEventDao: Query filters by report_status", "[task-event-dao]") {
     auto db = MakeTestDb();
     db::TaskEventDao dao(db);
@@ -286,6 +321,36 @@ TEST_CASE("TaskEventDao: Query filters by report_status", "[task-event-dao]") {
         auto result        = dao.Query(cond);
         REQUIRE(result.total_count == 2);
     }
+}
+
+TEST_CASE("TaskEventDao: latest event per camera is selected in one query", "[task-event-dao][runtime]") {
+    auto db = MakeTestDb();
+    db::TaskEventDao dao(db);
+
+    auto older       = MakeEvent("old-a", "cam-a", 1000);
+    auto newer       = MakeEvent("new-a", "cam-a", 3000);
+    older.camera_id  = "camera-a";
+    newer.camera_id  = "camera-a";
+    auto only_b      = MakeEvent("only-b", "cam-b", 2000);
+    only_b.camera_id = "camera-b";
+    REQUIRE(dao.Insert(older));
+    REQUIRE(dao.Insert(newer));
+    REQUIRE(dao.Insert(only_b));
+
+    const auto latest = dao.QueryLatestByCameraIds({"camera-a", "camera-b", "camera-missing"});
+    REQUIRE(latest.size() == 2);
+    const auto find = [&latest](const std::string& camera_id) {
+        return std::find_if(latest.begin(), latest.end(),
+                            [&](const db::LatestTaskEventData& item) { return item.camera_id == camera_id; });
+    };
+    const auto a = find("camera-a");
+    REQUIRE(a != latest.end());
+    CHECK(a->event_id == "new-a");
+    CHECK(a->timestamp == 3000);
+    const auto b = find("camera-b");
+    REQUIRE(b != latest.end());
+    CHECK(b->event_id == "only-b");
+    CHECK(dao.QueryLatestByCameraIds({}).empty());
 }
 
 }  // namespace cosmo::test

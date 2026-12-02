@@ -171,6 +171,7 @@ private:
     void ShowOverviews(const std::string& tag);
 
     int GetTextWidth(const StreamOverviewTextEl& text);
+    int Scaled(int value) const;
     std::string FitTextToWidth(const StreamOverviewTextEl& text, int maxWidth);
     int GetFineTextWidth(const std::string& text, int pixelHeight);
     std::string FitFineTextToWidth(const std::string& text, int pixelHeight, int maxWidth);
@@ -209,6 +210,14 @@ private:
     uint64_t hand_data_count_{0};
     int width_{0};
     int height_{0};
+    // OSD geometry is authored for a ~960 px wide preview and scaled with the
+    // real frame so labels stay readable on 1080p sources and do not swallow
+    // low-resolution frames.
+    float osd_scale_{1.0F};
+    bool frame_logged_{false};
+    size_t frame_logged_width_{0};
+    size_t frame_logged_height_{0};
+    int frame_logged_format_{-1};
     StreamOverviewPassFlowRecord pass_flow_info_;
     StreamOverviewIdentity frame_identity_;        // frame being processed
     StreamOverviewIdentity fresh_frame_identity_;  // latest frame

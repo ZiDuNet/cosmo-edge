@@ -294,7 +294,7 @@ const stopPreview = () => {
 }
 
 // 视频预览
-const getrequestLiveStream = async () => {
+const getrequestLiveStream = async (retried = false) => {
   const generation = ++requestGeneration
   const requestedChannelId = props.channelId
 
@@ -302,8 +302,27 @@ const getrequestLiveStream = async () => {
     return
   }
 
+  let res
   try {
-    const res = await proxy.$API.boxRequestLiveStream({ channelId: requestedChannelId })
+    res = await proxy.$API.boxRequestLiveStream({ channelId: requestedChannelId })
+  } catch (error) {
+    const code = error?.resMsg?.[0]?.msgCode
+    // A cold RTSP channel may still be connecting when the first preview request
+    // arrives. Retry once after the backend timeout instead of leaving a dead
+    // player on screen.
+    if (!retried && code === '12801' && !isUnmounted && props.channelId === requestedChannelId) {
+      setTimeout(() => {
+        if (!isUnmounted && props.channelId === requestedChannelId) {
+          void getrequestLiveStream(true)
+        }
+      }, 1500)
+      return
+    }
+    console.warn('[Video] Failed to request live stream:', requestedChannelId, error)
+    return
+  }
+
+  try {
     if (!res) {
       return
     }
@@ -314,19 +333,23 @@ const getrequestLiveStream = async () => {
 
     activeViewerChannelId = requestedChannelId
     const stream = res.resData.stream
-    const domain = window.location.hostname
-    const streamScheme = window.location.protocol === 'https:' ? 'https' : 'http'
+    if (!stream?.flvUrl && !stream?.url) {
+      console.warn('[Video] Live stream response contains no playable URL:', requestedChannelId)
+      await releaseViewer(requestedChannelId)
+      return
+    }
     playbackProtocol.value = stream.protocol || 'httpflv'
     fallbackFlvUrl.value = stream.flvUrl
-      ? `${streamScheme}://${domain}:${stream.httpPort || 8080}${stream.flvUrl}`
+      ? buildDirectMediaUrl(stream.flvUrl, stream.httpPort)
       : stream.url
     sourceUrl.value = stream.protocol === 'webrtc'
-      ? `${streamScheme}://${domain}:${stream.rtcApiPort || stream.port || 1985}${stream.webrtcUrl || stream.url}`
+      ? buildMediaUrl(stream.webrtcUrl || stream.url)
       : (stream.flvUrl || stream.url).endsWith('.flv')
-        ? `${streamScheme}://${domain}:${stream.httpPort || stream.port || 8080}${stream.flvUrl || stream.url}`
-        : stream.url
+        ? buildMediaUrl(stream.flvUrl || stream.url)
+        : buildMediaUrl(stream.url)
     console.log('视频预览地址==>', sourceUrl.value)
-    sendHeartBeat(stream.keepAliveInterval * 1000, stream.keepAliveUrl)
+    const heartbeatMs = Math.max(Number(stream.keepAliveInterval) || 0, 1) * 1000
+    sendHeartBeat(heartbeatMs, stream.keepAliveUrl)
   } catch (error) {
     console.warn('[Video] Failed to request live stream:', requestedChannelId, error)
   }

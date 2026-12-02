@@ -2,10 +2,12 @@
 
 #include "api/MessageSystemHandler.h"
 
+#include <chrono>
 #include <utility>
 
 #include "api/HttpUploadClaim.h"
 #include "media/PreviewPipelineMetrics.h"
+#include "media/RuntimeThroughputMetrics.h"
 #include "media/VideoDecoder.h"
 #include "media/VideoEncoder.h"
 #include "nn/core/inference_pipeline_metrics.h"
@@ -17,6 +19,7 @@
 #include "service/system/IDeviceInfoService.h"
 #include "service/system/ISystemOperationService.h"
 #include "service/system/ITimeService.h"
+#include "service/system/impl/HardwareQueryUtil.h"
 #include "util/CipherUtil.h"
 #include "util/DateTimeFormat.h"
 #include "util/ErrorCode.h"
@@ -287,6 +290,26 @@ System::MsgQueryHardwareResourceSend MessageSystemHandler::Handle(
     accelerator.yolov8PostprocessMs                = inference.yolov8_postprocess_nanoseconds / 1000000.0;
     accelerator.yolov8NmsCalls                     = inference.yolov8_nms_calls;
     accelerator.yolov8NmsMs                        = inference.yolov8_nms_nanoseconds / 1000000.0;
+    return retData;
+}
+
+System::MsgQueryRuntimeMetricsSend MessageSystemHandler::Handle(
+    System::MsgQueryRuntimeMetricsRecv&& /*data*/, std::error_condition& /*errc*/) {
+    System::MsgQueryRuntimeMetricsSend retData{};
+    const auto network   = service::detail::HardwareQueryUtil::QueryNetworkTrafficTotals();
+    const auto inference = nn::GetInferencePipelineMetrics().Snapshot();
+    const auto preview   = media::GetPreviewPipelineMetrics().Snapshot();
+
+    retData.resData.sampledAtMs =
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch())
+            .count();
+    retData.resData.networkRxBytes       = network.rxBytes;
+    retData.resData.networkTxBytes       = network.txBytes;
+    retData.resData.decodedFrames        = media::DecodedFrames();
+    retData.resData.inferenceFrames      = inference.graph_forward_frames;
+    retData.resData.processedFrames      = inference.result_parse_frames;
+    retData.resData.activePreviewStreams = preview.active_preview_streams;
     return retData;
 }
 

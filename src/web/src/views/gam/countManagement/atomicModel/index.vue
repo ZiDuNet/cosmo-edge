@@ -6,6 +6,15 @@
         <p>{{ t('glossary.modelRepositorySubtitle') }}</p>
       </div>
       <div class="header-actions">
+        <el-button @click="$router.push('/cloudModel')">
+          <el-icon><MagicStick /></el-icon> AI 大模型工作台
+        </el-button>
+        <el-button @click="openCloudModelDialog()">
+          <el-icon><Connection /></el-icon> {{ t('cloudModel.accessCloud') }}
+        </el-button>
+        <el-button @click="openProviderManager">
+          {{ t('cloudModel.providerManage') }}
+        </el-button>
         <el-button type="primary" @click="addClick">
           <el-icon><Plus /></el-icon> {{ t('action.addModel') }}
         </el-button>
@@ -40,6 +49,20 @@
       </button>
       </div>
     </div>
+    <div class="source-tabs" role="group" :aria-label="t('cloudModel.sourceFilter')">
+      <button
+        v-for="tab in modelSourceTabs"
+        :key="tab.value"
+        class="source-tab"
+        type="button"
+        :class="{ active: activeSourceTab === tab.value }"
+        :aria-pressed="activeSourceTab === tab.value"
+        @click="switchSourceTab(tab.value)"
+      >
+        {{ tab.label }}
+        <span class="tab-count">{{ tab.count }}</span>
+      </button>
+    </div>
 
     <!-- 卡片网格 -->
     <div class="model-grid">
@@ -53,7 +76,13 @@
           <div class="card-info">
             <div class="card-title" :title="getModelDisplay(model).title">{{ getModelDisplay(model).title }}</div>
             <div v-if="getModelDisplay(model).subtitle" class="card-subtitle" :title="getModelDisplay(model).subtitle">{{ getModelDisplay(model).subtitle }}</div>
-            <div class="card-tags"><span class="model-type-tag">{{ getModelTypeLabel(model) }}</span></div>
+            <div class="card-tags">
+              <span class="model-type-tag">{{ getModelTypeLabel(model) }}</span>
+              <span v-if="model.source === 'cloud'" class="cloud-source-tag">
+                {{ t('cloudModel.cloudBadge') }}<template v-if="model.providerName"> · {{ model.providerName }}</template>
+              </span>
+            </div>
+            <div v-if="getModelDisplay(model).description" class="card-description" :title="getModelDisplay(model).description">{{ getModelDisplay(model).description }}</div>
           </div>
         </div>
         <dl class="model-metadata">
@@ -64,6 +93,14 @@
           <div>
             <dt>{{ t('glossary.versionNo') }}</dt>
             <dd :title="model.version || '—'">{{ model.version || '—' }}</dd>
+          </div>
+          <div v-if="model.source === 'cloud'">
+            <dt>{{ t('cloudModel.remoteModel') }}</dt>
+            <dd :title="model.remoteModel || '—'">{{ model.remoteModel || '—' }}</dd>
+          </div>
+          <div v-if="model.source === 'cloud'">
+            <dt>{{ t('cloudModel.status') }}</dt>
+            <dd :class="['cloud-status', model.cloudStatus]">{{ cloudStatusText(model) }}</dd>
           </div>
         </dl>
         <div class="card-footer">
@@ -140,7 +177,7 @@
         </el-form-item>
         <!-- SAM2类型：两个模型文件上传 -->
         <el-form-item v-if="addModelForm.modelType === 'sam2'" label="Encoder" prop="encoderFile">
-          <el-upload ref="uploadEncoderFileRef" action="#" :file-list="addModelForm.encoderFileList" :limit="1" :auto-upload="false" :accept="modelFileExtension" :on-change="handleEncoderFileChange" :on-remove="handleEncoderFileRemove">
+          <el-upload ref="uploadEncoderFileRef" action="#" :file-list="addModelForm.encoderFileList" :limit="1" :auto-upload="false" :accept="modelFileAccept" :on-change="handleEncoderFileChange" :on-remove="handleEncoderFileRemove">
             <el-button size="small" type="primary" class="ui-secondary-button">{{ t('action.browse') }}</el-button>
             <template #tip>
               <div class="upload-warn">{{ t('glossary.selectEncoderTip', { ext: modelFileExtension }) }}</div>
@@ -148,7 +185,7 @@
           </el-upload>
         </el-form-item>
         <el-form-item v-if="addModelForm.modelType === 'sam2'" label="Decoder" prop="decoderFile">
-          <el-upload ref="uploadDecoderFileRef" action="#" :file-list="addModelForm.decoderFileList" :limit="1" :auto-upload="false" :accept="modelFileExtension" :on-change="handleDecoderFileChange" :on-remove="handleDecoderFileRemove">
+          <el-upload ref="uploadDecoderFileRef" action="#" :file-list="addModelForm.decoderFileList" :limit="1" :auto-upload="false" :accept="modelFileAccept" :on-change="handleDecoderFileChange" :on-remove="handleDecoderFileRemove">
             <el-button size="small" type="primary" class="ui-secondary-button">{{ t('action.browse') }}</el-button>
             <template #tip>
               <div class="upload-warn">{{ t('glossary.selectDecoderTip', { ext: modelFileExtension }) }}</div>
@@ -207,6 +244,9 @@
         <div class="detail-row"><span class="detail-label">{{ t('field.modelId') }}</span><span>{{ detailModel.modelCode }}</span></div>
         <div class="detail-row"><span class="detail-label">{{ t('glossary.versionNo') }}</span><span>{{ detailModel.version }}</span></div>
         <div class="detail-row"><span class="detail-label">{{ t('glossary.modelDesc') }}</span><span>{{ detailModelDisplay.description || detailModel.description || '—' }}</span></div>
+        <div v-if="detailModel.source === 'cloud'" class="detail-row"><span class="detail-label">{{ t('cloudModel.provider') }}</span><span>{{ detailModel.providerName || '—' }}</span></div>
+        <div v-if="detailModel.source === 'cloud'" class="detail-row"><span class="detail-label">{{ t('cloudModel.remoteModel') }}</span><span>{{ detailModel.remoteModel || '—' }}</span></div>
+        <div v-if="detailModel.source === 'cloud'" class="detail-row"><span class="detail-label">{{ t('cloudModel.status') }}</span><span :class="['cloud-status', detailModel.cloudStatus]">{{ cloudStatusText(detailModel) }}</span></div>
         <div class="detail-row"><span class="detail-label">{{ t('field.updateTime') }}</span><span>{{ detailModel.updateTime || '—' }}</span></div>
       </div>
 
@@ -301,6 +341,189 @@
         </div>
       </template>
     </el-dialog>
+
+    <!-- 云端模型 -->
+    <el-dialog
+      :title="cloudModelForm.atomic_code ? t('cloudModel.editTitle') : t('cloudModel.addTitle')"
+      v-model="cloudModelDialogVisible"
+      width="760px"
+      top="6vh"
+      class="ui-admin-dialog"
+      @close="resetCloudModelForm"
+    >
+      <div class="cloud-dialog-hint">{{ t('cloudModel.dialogHint') }}</div>
+      <el-form :model="cloudModelForm" label-width="150px" size="small" class="cloud-form">
+        <div class="cloud-form-grid">
+          <el-form-item :label="t('cloudModel.name')" required>
+            <el-input v-model="cloudModelForm.atomic_name" :placeholder="t('cloudModel.namePlaceholder')" />
+          </el-form-item>
+          <el-form-item label="Model Code" required>
+            <el-input v-model="cloudModelForm.atomic_code" :disabled="cloudModelEditing" placeholder="cloud-qwen3vl-plus" />
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.provider')" required>
+            <el-select v-model="cloudModelForm.provider_ref" :placeholder="t('cloudModel.providerPlaceholder')" style="width: 100%">
+              <el-option v-for="provider in cloudProviders" :key="provider.id" :label="provider.name" :value="provider.id" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.remoteModel')" required>
+            <div class="inline-field">
+              <el-select
+                v-model="cloudModelForm.remote_model"
+                filterable
+                allow-create
+                default-first-option
+                :loading="cloudRemoteModelsLoading"
+                :placeholder="t('cloudModel.remoteModelPlaceholder')"
+                style="flex: 1"
+              >
+                <el-option v-for="id in cloudRemoteModels" :key="id" :label="id" :value="id" />
+              </el-select>
+              <el-button :loading="cloudRemoteModelsLoading" @click="loadRemoteModels">{{ t('cloudModel.pullModels') }}</el-button>
+            </div>
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.modelType')" required>
+            <el-select v-model="cloudModelForm.model_type" style="width: 100%">
+              <el-option label="qwen3vl" value="qwen3vl" />
+              <el-option label="qwen3_5" value="qwen3_5" />
+              <el-option label="laya_v" value="laya_v" />
+            </el-select>
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.maxImages')">
+            <el-input-number v-model="cloudModelForm.max_images" :min="1" :max="16" controls-position="right" />
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.timeout')">
+            <el-input-number v-model="cloudModelForm.timeout_ms" :min="1000" :max="600000" :step="1000" controls-position="right" />
+            <span class="field-unit">ms</span>
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.maxTokens')">
+            <el-input-number v-model="cloudModelForm.max_tokens" :min="1" :max="131072" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="Temperature">
+            <el-input-number v-model="cloudModelForm.temperature" :min="0" :max="2" :step="0.1" controls-position="right" />
+          </el-form-item>
+          <el-form-item label="Top P">
+            <el-input-number v-model="cloudModelForm.top_p" :min="0" :max="1" :step="0.05" controls-position="right" />
+          </el-form-item>
+        </div>
+        <el-form-item :label="t('cloudModel.capabilities')">
+          <el-checkbox v-model="cloudModelForm.vision">{{ t('cloudModel.capVision') }}</el-checkbox>
+          <el-checkbox v-model="cloudModelForm.json_output">{{ t('cloudModel.capJson') }}</el-checkbox>
+          <el-checkbox v-model="cloudModelForm.multi_image">{{ t('cloudModel.capMultiImage') }}</el-checkbox>
+          <el-checkbox v-model="cloudModelForm.enabled">{{ t('cloudModel.enabled') }}</el-checkbox>
+        </el-form-item>
+        <el-form-item :label="t('glossary.modelDesc')">
+          <el-input v-model="cloudModelForm.description" type="textarea" :rows="2" :placeholder="t('cloudModel.descriptionPlaceholder')" />
+        </el-form-item>
+      </el-form>
+      <div v-if="cloudModelTestResult" class="cloud-test-result" :class="{ ok: cloudModelTestResult.ok, error: !cloudModelTestResult.ok }">
+        {{ cloudModelTestResult.ok ? t('cloudModel.testSuccess') : t('cloudModel.testFailed') }} · {{ cloudModelTestResult.latency_ms || 0 }} ms
+        <span v-if="cloudModelTestResult.error"> · {{ cloudModelTestResult.error }}</span>
+      </div>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button @click="openProviderManager">{{ t('cloudModel.providerManage') }}</el-button>
+          <el-button :loading="cloudModelSaving" @click="saveCloudModel(false)">{{ t('action.confirm') }}</el-button>
+          <el-button type="primary" :loading="cloudModelSaving || cloudModelTesting" @click="saveCloudModel(true)">{{ t('cloudModel.saveAndTest') }}</el-button>
+          <el-button @click="cloudModelDialogVisible = false">{{ t('action.cancel') }}</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <!-- Provider 管理 -->
+    <el-dialog v-model="providerManagerVisible" :title="t('cloudModel.providerManage')" width="820px" top="6vh" class="ui-admin-dialog">
+      <div class="provider-toolbar">
+        <div class="cloud-dialog-hint">{{ t('cloudModel.providerHint') }}</div>
+        <el-button type="primary" size="small" @click="openProviderForm()">{{ t('cloudModel.addProvider') }}</el-button>
+      </div>
+      <div v-if="cloudProviderMetrics || cloudSchedulerMetrics" class="provider-metrics">
+        <span>{{ t('cloudModel.metricCalls') }}: {{ cloudProviderMetrics?.total || 0 }}</span>
+        <span>{{ t('cloudModel.metricSuccessRate') }}: {{ formatPercent(cloudProviderMetrics?.success_rate) }}</span>
+        <span>{{ t('cloudModel.metricP95') }}: {{ cloudProviderMetrics?.p95_ms || 0 }} ms</span>
+        <span>{{ t('cloudModel.metricQueue') }}: {{ cloudSchedulerMetrics?.queue || 0 }} / {{ cloudSchedulerMetrics?.max_queue || 0 }}</span>
+        <span>{{ t('cloudModel.metricActive') }}: {{ cloudSchedulerMetrics?.active || 0 }} / {{ cloudSchedulerMetrics?.threads || 0 }}</span>
+        <span>{{ t('cloudModel.metricDropped') }}: {{ cloudSchedulerMetrics?.dropped || 0 }}</span>
+      </div>
+      <el-table :data="cloudProviders" size="small" border>
+        <el-table-column prop="name" :label="t('cloudModel.providerName')" min-width="120" />
+        <el-table-column prop="base_url" label="Base URL" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="t('cloudModel.apiKey')" width="130">
+          <template #default="scope">{{ scope.row.api_key_mask || t('cloudModel.noKey') }}</template>
+        </el-table-column>
+        <el-table-column :label="t('cloudModel.status')" width="110">
+          <template #default="scope">
+            <span :class="['cloud-status', scope.row.status]">{{ providerStatusText(scope.row) }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column :label="t('field.actions')" width="230" fixed="right">
+          <template #default="scope">
+            <el-button link size="small" @click="openProviderForm(scope.row)">{{ t('action.edit') }}</el-button>
+            <el-button link size="small" :loading="providerTestingId === scope.row.id" @click="testProvider(scope.row)">{{ t('cloudModel.test') }}</el-button>
+            <el-button link size="small" type="danger" @click="removeProvider(scope.row)">{{ t('action.delete') }}</el-button>
+          </template>
+        </el-table-column>
+      </el-table>
+      <div v-if="providerListError" class="cloud-test-result error">{{ providerListError }}</div>
+    </el-dialog>
+
+    <!-- Provider 编辑 -->
+    <el-dialog v-model="providerFormVisible" :title="providerForm.id ? t('cloudModel.editProvider') : t('cloudModel.addProvider')" width="640px" class="ui-admin-dialog">
+      <el-form :model="providerForm" label-width="150px" size="small">
+        <el-form-item :label="t('cloudModel.providerId')" required>
+          <el-input v-model="providerForm.id" :disabled="providerFormEditing" placeholder="aliyun-bailian" />
+        </el-form-item>
+        <el-form-item :label="t('cloudModel.providerName')" required>
+          <el-input v-model="providerForm.name" :placeholder="t('cloudModel.providerNamePlaceholder')" />
+        </el-form-item>
+        <el-form-item label="Base URL" required>
+          <el-input v-model="providerForm.base_url" placeholder="https://example.com/v1" />
+        </el-form-item>
+        <el-form-item label="Endpoint">
+          <el-input v-model="providerForm.endpoint" placeholder="/chat/completions" />
+        </el-form-item>
+        <el-form-item :label="t('cloudModel.apiKey')">
+          <el-input v-model="providerForm.api_key" type="password" show-password :placeholder="providerForm.api_key_mask || t('cloudModel.apiKeyPlaceholder')" />
+          <div class="field-hint">{{ t('cloudModel.apiKeyHint') }}</div>
+        </el-form-item>
+        <el-form-item :label="t('cloudModel.proxy')">
+          <el-input v-model="providerForm.proxy" placeholder="http://127.0.0.1:7890" />
+          <div class="field-hint">{{ t('cloudModel.proxyHint') }}</div>
+        </el-form-item>
+        <el-form-item :label="t('cloudModel.customHeaders')">
+          <el-input v-model="providerForm.headersText" type="textarea" :rows="3" :placeholder="t('cloudModel.customHeadersPlaceholder')" />
+          <div class="field-hint">{{ t('cloudModel.customHeadersHint') }}</div>
+        </el-form-item>
+        <div class="cloud-form-grid">
+          <el-form-item :label="t('cloudModel.timeout')">
+            <el-input-number v-model="providerForm.timeout_ms" :min="1000" :max="600000" :step="1000" controls-position="right" />
+            <span class="field-unit">ms</span>
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.maxConcurrency')">
+            <el-input-number v-model="providerForm.max_concurrency" :min="1" :max="64" controls-position="right" />
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.rateLimit')">
+            <el-input-number v-model="providerForm.rate_limit_per_min" :min="0" :max="100000" controls-position="right" />
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.enabled')">
+            <el-switch v-model="providerForm.enabled" />
+          </el-form-item>
+          <el-form-item :label="t('cloudModel.tlsVerify')">
+            <el-switch v-model="providerForm.tls_verify" />
+          </el-form-item>
+        </div>
+      </el-form>
+      <div v-if="providerTestResult" class="cloud-test-result" :class="{ ok: providerTestResult.ok, error: !providerTestResult.ok }">
+        {{ providerTestResult.ok ? t('cloudModel.testSuccess') : t('cloudModel.testFailed') }} · {{ providerTestResult.latency_ms || 0 }} ms
+        <span v-if="providerTestResult.error"> · {{ providerTestResult.error }}</span>
+        <div v-if="providerTestResult.models?.length">{{ t('cloudModel.modelsFound', { n: providerTestResult.models.length }) }}</div>
+      </div>
+      <template #footer>
+        <div class="dialog-footer">
+          <el-button :loading="providerTesting" @click="testProviderForm">{{ t('cloudModel.testConnection') }}</el-button>
+          <el-button type="primary" :loading="providerSaving" @click="saveProvider">{{ t('action.confirm') }}</el-button>
+          <el-button @click="providerFormVisible = false">{{ t('action.cancel') }}</el-button>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -314,8 +537,9 @@ import {
   nextTick,
   getCurrentInstance
 } from 'vue'
-import { useRouter } from 'vue-router'
-import { Search, Plus, Upload } from '@element-plus/icons-vue'
+import { useRoute, useRouter } from 'vue-router'
+import { Search, Plus, Upload, Connection, MagicStick } from '@element-plus/icons-vue'
+import { ElMessageBox } from 'element-plus'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { resolvePresetModelDisplay } from '@/utils/presetModelDisplay'
 import AlgorithmTypeIcon from './AlgorithmTypeIcon.vue'
@@ -328,6 +552,7 @@ const SearchIcon = Search
 
 const { proxy } = getCurrentInstance()
 const router = useRouter()
+const route = useRoute()
 const getModelDisplay = (model) => resolvePresetModelDisplay(model, currentLocale.value)
 
 // ── 搜索与筛选 ──
@@ -337,6 +562,12 @@ const handleSearch = () => { pageData.pageNum = 1 }
 const activeTypeTab = ref('')
 const switchTypeTab = (val) => {
   activeTypeTab.value = val
+  pageData.pageNum = 1
+}
+
+const activeSourceTab = ref('')
+const switchSourceTab = (val) => {
+  activeSourceTab.value = val
   pageData.pageNum = 1
 }
 
@@ -376,7 +607,8 @@ const matchingModels = computed(() => {
   return allModels.value.filter(model => {
     const matchesKeyword = !keyword || [getModelDisplay(model).searchText, model.modelName, model.modelCode]
       .some(value => String(value || '').toLowerCase().includes(keyword))
-    return matchesKeyword && (!activeTypeTab.value || getModelMainType(model) === activeTypeTab.value)
+    const matchesSource = !activeSourceTab.value || (model.source || 'local') === activeSourceTab.value
+    return matchesKeyword && matchesSource && (!activeTypeTab.value || getModelMainType(model) === activeTypeTab.value)
   })
 })
 const filteredModels = computed(() => {
@@ -396,6 +628,16 @@ const modelTypeTabs = computed(() => {
     { label: t('glossary.modelTypeFeature'), value: 'feature', count: counts.feature },
     { label: t('glossary.modelTypeOcr'), value: 'ocr', count: counts.ocr },
     { label: t('glossary.modelTypeFoundation'), value: 'foundation', count: counts.foundation }
+  ]
+})
+
+const modelSourceTabs = computed(() => {
+  const local = allModels.value.filter(model => (model.source || 'local') !== 'cloud').length
+  const cloud = allModels.value.filter(model => model.source === 'cloud').length
+  return [
+    { label: t('cloudModel.sourceAll'), value: '', count: allModels.value.length },
+    { label: t('cloudModel.sourceLocal'), value: 'local', count: local },
+    { label: t('cloudModel.sourceCloud'), value: 'cloud', count: cloud }
   ]
 })
 
@@ -446,7 +688,8 @@ const getModelAlgCount = (modelCode) => {
 // ── 详情弹窗内操作 ──
 const editFromDetail = () => {
   modelDetailDialogVisible.value = false
-  editClick(detailModel.value)
+  if (detailModel.value.source === 'cloud') openCloudModelDialog(detailModel.value)
+  else editClick(detailModel.value)
 }
 const deleteFromDetail = () => {
   modelDetailDialogVisible.value = false
@@ -455,6 +698,383 @@ const deleteFromDetail = () => {
 
 // ── 原有数据 ──
 const allModels = ref([])
+
+// ── 云端模型与 Provider ──
+const cloudProviders = ref([])
+const cloudProviderMetrics = ref(null)
+const cloudSchedulerMetrics = ref(null)
+const providerManagerVisible = ref(false)
+const providerListError = ref('')
+const providerFormVisible = ref(false)
+const providerFormEditing = ref(false)
+const providerSaving = ref(false)
+const providerTesting = ref(false)
+const providerTestingId = ref('')
+const providerTestResult = ref(null)
+const providerForm = reactive({
+  id: '',
+  name: '',
+  base_url: '',
+  endpoint: '/chat/completions',
+  api_key: '',
+  api_key_mask: '',
+  proxy: '',
+  headersText: '',
+  tls_verify: true,
+  timeout_ms: 60000,
+  max_concurrency: 4,
+  rate_limit_per_min: 0,
+  enabled: true
+})
+
+const cloudModelDialogVisible = ref(false)
+const cloudModelEditing = ref(false)
+const cloudModelSaving = ref(false)
+const cloudModelTesting = ref(false)
+const cloudRemoteModels = ref([])
+const cloudRemoteModelsLoading = ref(false)
+const cloudModelTestResult = ref(null)
+const cloudModelForm = reactive({
+  atomic_code: '',
+  atomic_name: '',
+  model_type: 'qwen3vl',
+  description: '',
+  provider_ref: '',
+  remote_model: '',
+  vision: true,
+  json_output: true,
+  multi_image: true,
+  max_images: 4,
+  timeout_ms: 60000,
+  max_tokens: 1024,
+  temperature: 0.2,
+  top_p: 0.8,
+  enabled: true
+})
+
+const cloudStatusText = (model) => {
+  const status = model?.cloudStatus || 'unchecked'
+  if (status === 'available') return t('cloudModel.statusAvailable')
+  if (status === 'error') return t('cloudModel.statusError')
+  if (status === 'disabled') return t('cloudModel.statusDisabled')
+  return t('cloudModel.statusUnchecked')
+}
+
+const providerStatusText = (provider) => {
+  if (provider.last_error) return t('cloudModel.statusError')
+  if (provider.status === 'available') return t('cloudModel.statusAvailable')
+  return t('cloudModel.statusUnchecked')
+}
+
+const formatPercent = value => {
+  const number = Number(value)
+  return Number.isFinite(number) && number > 0 ? `${(number * 100).toFixed(1)}%` : '0%'
+}
+
+const parseHeaderLines = text => {
+  const headers = {}
+  String(text || '').split(/\r?\n/).forEach(line => {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) return
+    const separator = trimmed.indexOf(':')
+    if (separator <= 0) return
+    const key = trimmed.slice(0, separator).trim()
+    const value = trimmed.slice(separator + 1).trim()
+    if (key && value) headers[key] = value
+  })
+  return headers
+}
+
+const formatHeaderLines = headers => {
+  if (!headers) return ''
+  if (Array.isArray(headers)) {
+    return headers
+      .map(item => Array.isArray(item) ? `${item[0]}: ${item[1]}` : item && typeof item === 'object' ? `${item.key || item.name}: ${item.value || ''}` : '')
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (typeof headers === 'object') {
+    return Object.entries(headers).map(([key, value]) => `${key}: ${value}`).join('\n')
+  }
+  return ''
+}
+
+const resetCloudModelForm = () => {
+  cloudModelEditing.value = false
+  cloudModelTestResult.value = null
+  cloudRemoteModels.value = []
+  Object.assign(cloudModelForm, {
+    atomic_code: '',
+    atomic_name: '',
+    model_type: 'qwen3vl',
+    description: '',
+    provider_ref: cloudProviders.value[0]?.id || '',
+    remote_model: '',
+    vision: true,
+    json_output: true,
+    multi_image: true,
+    max_images: 4,
+    timeout_ms: 60000,
+    max_tokens: 1024,
+    temperature: 0.2,
+    top_p: 0.8,
+    enabled: true
+  })
+}
+
+const loadCloudProviders = async () => {
+  providerListError.value = ''
+  if (!proxy.$API.cloudProviderList) return []
+  try {
+    const response = await proxy.$API.cloudProviderList()
+    cloudProviders.value = response?.resData?.list || []
+    cloudProviderMetrics.value = response?.resData?.metrics || null
+    if (response?.resData?.scheduler) cloudSchedulerMetrics.value = response.resData.scheduler
+  } catch (error) {
+    providerListError.value = error?.resMsg?.[0]?.msgText || error?.message || t('api.networkError')
+  }
+  return cloudProviders.value
+}
+
+const openCloudModelDialog = async (model = null) => {
+  resetCloudModelForm()
+  await loadCloudProviders()
+  if (model) {
+    cloudModelEditing.value = true
+    let full = null
+    const code = model.modelCode || model.atomic_code || ''
+    if (code && proxy.$API.cloudModelList) {
+      try {
+        const response = await proxy.$API.cloudModelList()
+        full = (response?.resData?.list || []).find((item) => item.atomic_code === code) || null
+      } catch (error) {
+        // The paged summary remains usable when the detail request fails.
+      }
+    }
+    Object.assign(cloudModelForm, {
+      atomic_code: code,
+      atomic_name: full?.atomic_name || model.modelName || model.atomic_name || '',
+      model_type: full?.model_type || model.modelType || model.model_type || 'qwen3vl',
+      description: full?.description ?? model.description ?? '',
+      provider_ref: full?.provider_ref || model.providerId || model.provider_ref || '',
+      remote_model: full?.remote_model || model.remoteModel || model.remote_model || '',
+      vision: full?.capabilities?.vision !== false,
+      json_output: full?.capabilities?.json !== false,
+      multi_image: full?.capabilities?.multi_image !== false,
+      max_images: full?.capabilities?.max_images || 4,
+      timeout_ms: full?.defaults?.timeout_ms || 60000,
+      max_tokens: full?.defaults?.max_tokens || 1024,
+      temperature: full?.defaults?.temperature ?? 0.2,
+      top_p: full?.defaults?.top_p ?? 0.8,
+      enabled: full?.enabled !== false && model.enabled !== false
+    })
+  }
+  cloudModelDialogVisible.value = true
+}
+
+const loadRemoteModels = async () => {
+  if (!cloudModelForm.provider_ref) {
+    proxy.$message.warning(t('cloudModel.selectProviderFirst'))
+    return
+  }
+  cloudRemoteModelsLoading.value = true
+  try {
+    const response = await proxy.$API.listCloudProviderModels({ id: cloudModelForm.provider_ref })
+    const result = response?.resData || {}
+    cloudRemoteModels.value = result.models || []
+    if (result.ok) {
+      proxy.$message.success(t('cloudModel.modelsFound', { n: cloudRemoteModels.value.length }))
+    } else {
+      proxy.$message.error(result.error || t('cloudModel.testFailed'))
+    }
+  } catch (error) {
+    // request interceptor shows the server message
+  } finally {
+    cloudRemoteModelsLoading.value = false
+  }
+}
+
+const saveCloudModel = async (testAfter = false) => {
+  if (!cloudModelForm.atomic_name.trim()) {
+    proxy.$message.warning(t('cloudModel.nameRequired'))
+    return
+  }
+  if (!cloudModelForm.provider_ref) {
+    proxy.$message.warning(t('cloudModel.providerRequired'))
+    return
+  }
+  if (!cloudModelForm.remote_model.trim()) {
+    proxy.$message.warning(t('cloudModel.remoteModelRequired'))
+    return
+  }
+  if (!cloudModelForm.atomic_code.trim()) {
+    cloudModelForm.atomic_code = `cloud-${Date.now().toString(36)}`
+  }
+  cloudModelSaving.value = true
+  cloudModelTestResult.value = null
+  try {
+    const response = await proxy.$API.saveCloudModel({
+      atomic_code: cloudModelForm.atomic_code.trim(),
+      atomic_name: cloudModelForm.atomic_name.trim(),
+      model_type: cloudModelForm.model_type,
+      description: cloudModelForm.description.trim(),
+      provider_ref: cloudModelForm.provider_ref,
+      remote_model: cloudModelForm.remote_model.trim(),
+      capabilities: {
+        vision: cloudModelForm.vision,
+        text: false,
+        json: cloudModelForm.json_output,
+        multi_image: cloudModelForm.multi_image,
+        max_images: cloudModelForm.max_images
+      },
+      defaults: {
+        timeout_ms: cloudModelForm.timeout_ms,
+        max_tokens: cloudModelForm.max_tokens,
+        temperature: cloudModelForm.temperature,
+        top_p: cloudModelForm.top_p
+      },
+      enabled: cloudModelForm.enabled
+    })
+    if (response?.resCode === 1) {
+      cloudModelEditing.value = true
+      proxy.$message.success(t('cloudModel.saveSuccess'))
+      refreshModelRepository()
+      if (testAfter) {
+        await testCloudModel(cloudModelForm.atomic_code)
+      } else {
+        cloudModelDialogVisible.value = false
+      }
+    }
+  } catch (error) {
+    // request interceptor shows the server message
+  } finally {
+    cloudModelSaving.value = false
+  }
+}
+
+const testCloudModel = async (code) => {
+  if (!code) return
+  cloudModelTesting.value = true
+  try {
+    const response = await proxy.$API.testCloudModel({ atomic_code: code })
+    cloudModelTestResult.value = response?.resData || { ok: false, error: t('cloudModel.testFailed') }
+    refreshModelRepository()
+  } catch (error) {
+    cloudModelTestResult.value = { ok: false, error: error?.message || t('cloudModel.testFailed') }
+  } finally {
+    cloudModelTesting.value = false
+  }
+}
+
+const openProviderManager = async () => {
+  if (proxy.$API.cloudProviderList) {
+    await loadCloudProviders()
+  }
+  providerManagerVisible.value = true
+}
+
+const openProviderForm = (provider = null) => {
+  providerTestResult.value = null
+  providerFormEditing.value = !!provider
+  Object.assign(providerForm, {
+    id: provider?.id || '',
+    name: provider?.name || '',
+    base_url: provider?.base_url || '',
+    endpoint: provider?.endpoint || '/chat/completions',
+    api_key: '',
+    api_key_mask: provider?.api_key_mask || '',
+    proxy: provider?.proxy || '',
+    headersText: formatHeaderLines(provider?.headers),
+    tls_verify: provider?.tls_verify !== false,
+    timeout_ms: provider?.timeout_ms || 60000,
+    max_concurrency: provider?.max_concurrency || 4,
+    rate_limit_per_min: provider?.rate_limit_per_min || 0,
+    enabled: provider?.enabled !== false
+  })
+  providerFormVisible.value = true
+}
+
+const saveProvider = async () => {
+  if (!providerForm.id.trim() || !providerForm.name.trim() || !providerForm.base_url.trim()) {
+    proxy.$message.warning(t('cloudModel.providerFieldsRequired'))
+    return
+  }
+  providerSaving.value = true
+  try {
+    const response = await proxy.$API.saveCloudProvider({
+      id: providerForm.id.trim(),
+      name: providerForm.name.trim(),
+      base_url: providerForm.base_url.trim(),
+      endpoint: providerForm.endpoint,
+      proxy: providerForm.proxy.trim(),
+      headers: parseHeaderLines(providerForm.headersText),
+      tls_verify: providerForm.tls_verify,
+      timeout_ms: providerForm.timeout_ms,
+      max_concurrency: providerForm.max_concurrency,
+      rate_limit_per_min: providerForm.rate_limit_per_min,
+      enabled: providerForm.enabled,
+      api_key: providerForm.api_key || ''
+    })
+    if (response?.resCode === 1) {
+      proxy.$message.success(t('cloudModel.saveSuccess'))
+      providerFormVisible.value = false
+      await loadCloudProviders()
+    }
+  } catch (error) {
+    // request interceptor shows the server message
+  } finally {
+    providerSaving.value = false
+  }
+}
+
+const testProviderForm = async () => {
+  providerTesting.value = true
+  providerTestResult.value = null
+  try {
+    const response = await proxy.$API.testCloudProviderConfig({
+      ...providerForm,
+      headers: parseHeaderLines(providerForm.headersText),
+      proxy: providerForm.proxy.trim()
+    })
+    providerTestResult.value = response?.resData || { ok: false, error: t('cloudModel.testFailed') }
+  } catch (error) {
+    providerTestResult.value = { ok: false, error: error?.message || t('cloudModel.testFailed') }
+  } finally {
+    providerTesting.value = false
+  }
+}
+
+const testProvider = async (provider) => {
+  providerTestingId.value = provider.id
+  try {
+    const response = await proxy.$API.testCloudProvider({ id: provider.id })
+    const result = response?.resData || {}
+    if (result.ok) proxy.$message.success(t('cloudModel.testSuccess'))
+    else proxy.$message.error(result.error || t('cloudModel.testFailed'))
+    await loadCloudProviders()
+  } catch (error) {
+    // request interceptor shows the server message
+  } finally {
+    providerTestingId.value = ''
+  }
+}
+
+const removeProvider = async (provider) => {
+  try {
+    await ElMessageBox.confirm(t('cloudModel.deleteProviderConfirm', { name: provider.name }), t('common.notice'), {
+      type: 'warning'
+    })
+    const response = await proxy.$API.deleteCloudProvider({ id: provider.id })
+    if (response?.resCode === 1) {
+      proxy.$message.success(t('validate.deleteSucceeded'))
+      await loadCloudProviders()
+    }
+  } catch (error) {
+    if (error !== 'cancel') {
+      // request interceptor shows the server message
+    }
+  }
+}
 
 const pageData = reactive({
   pageNum: 1,
@@ -469,13 +1089,23 @@ const modelLabelData = ref([])
 const isX86 = ref(false)
 const isRknn = ref(false)
 const isRkllm = ref(false)
-const modelFileExtension = computed(() => isRknn.value ? '.rknn' : (isX86.value ? '.onnx' : '.bmodel'))
+const modelFileAccept = computed(() =>
+  isRknn.value
+    ? '.rknn'
+    : (isX86.value ? '.onnx' : '.bmodel,.nn')
+)
+const modelFileExtensions = computed(() => modelFileAccept.value.split(','))
+const modelFileExtension = computed(() => modelFileExtensions.value[0])
+const isModelFile = (name) =>
+  modelFileExtensions.value.some((ext) => name.toLowerCase().endsWith(ext))
 const addModelPrimaryFileExtension = computed(() =>
   isRkllm.value && addModelForm.modelType === 'qwen3_5'
     ? '.rkllm'
-    : modelFileExtension.value
+    : modelFileAccept.value
 )
-const importedModelFileName = computed(() => isRknn.value ? 'model.rknn' : (isX86.value ? 'model.onnx' : 'model.nn'))
+const importedModelFileName = computed(() =>
+  isRknn.value ? 'model.rknn' : (isX86.value ? 'model.onnx' : 'model.nn')
+)
 const addModelDialogTitle = computed(() => addModelMode.value === 'edit' ? t('action.editModel') : t('action.addModel'))
 const addModelMode = ref('add')
 
@@ -518,24 +1148,25 @@ const modelTypeGroups = computed(() => {
     label: t('glossary.detectAlg'),
     value: 'detect',
     children: [
-      { label: 'yolov5_det', value: 'yolov5_det' },
-      { label: 'yolov8_det', value: 'yolov8_det' },
-      { label: 'yolov9_det', value: 'yolov9_det' },
-      { label: 'yolov11_det', value: 'yolov11_det' },
-      { label: 'yolov12_det', value: 'yolov12_det' },
-      { label: 'yolo26_det', value: 'yolo26_det' },
-      { label: 'yolo26_obb_det', value: 'yolo26_obb_det' }
+      { label: 'yolov5_det（原始特征图输出）', value: 'yolov5_det' },
+      { label: 'yolov8_det（原始 [1,4+类别数,N]）', value: 'yolov8_det' },
+      { label: 'yolov9_det（原始 [1,4+类别数,N]）', value: 'yolov9_det' },
+      { label: 'yolov11_det（原始 [1,4+类别数,N]）', value: 'yolov11_det' },
+      { label: 'yolov12_det（原始 [1,4+类别数,N]）', value: 'yolov12_det' },
+      { label: 'yolo26_det（端到端 [1,N,6]）', value: 'yolo26_det' },
+      { label: 'yolo26_obb_det（旋转框 [1,N,7]）', value: 'yolo26_obb_det' },
+      { label: 'dfine_det（3 个输出）', value: 'dfine_det' }
     ]
   },
   {
     label: t('glossary.classifyAlg'),
     value: 'classify',
-    children: [{ label: 'classify', value: 'classify' }]
+    children: [{ label: 'classify（[1,类别数]）', value: 'classify' }]
   },
   {
     label: t('glossary.keypointsAlg'),
     value: 'keypoints',
-    children: [{ label: 'keypoints', value: 'keypoints' }]
+    children: [{ label: 'keypoints（[1,2×点数]，车牌为 8）', value: 'keypoints' }]
   },
   {
     label: t('glossary.featureAlg'),
@@ -545,7 +1176,7 @@ const modelTypeGroups = computed(() => {
   {
     label: t('glossary.ocrAlg'),
     value: 'ocr',
-    children: [{ label: 'ocr', value: 'ocr' }]
+    children: [{ label: 'ocr（[1,T,字符数]，需字符表）', value: 'ocr' }]
   },
   {
     label: t('glossary.foundationAlg'),
@@ -791,6 +1422,10 @@ const detailClick = (obj) => {
 }
 
 const editConfigClick = (row) => {
+  if (row.source === 'cloud') {
+    openCloudModelDialog(row)
+    return
+  }
   router.push({
     path: '/gam/modelConfig',
     query: {
@@ -850,11 +1485,26 @@ const sureEditModel = () => {
 const deleteClick = (obj) => {
   deleteModelInfo.modelCode = obj.modelCode
   deleteModelInfo.modelName = obj.modelName
+  deleteModelInfo.source = obj.source
   deleteModelDialogVisible.value = true
 }
 
 const sureDeleteModel = () => {
   deleteModelLoading.value = true
+  if (deleteModelInfo.source === 'cloud') {
+    proxy.$API.deleteCloudModel({ atomic_code: deleteModelInfo.modelCode })
+      .then((res) => {
+        if (res?.resCode === 1) {
+          proxy.$message.success(t('validate.deleteSucceeded'))
+          deleteModelDialogVisible.value = false
+          pageData.pageNum = 1
+          refreshModelRepository()
+        }
+      })
+      .catch(() => {})
+      .finally(() => { deleteModelLoading.value = false })
+    return
+  }
   const deleteParams = {
     modelCode: deleteModelInfo.modelCode
   }
@@ -1173,13 +1823,12 @@ const sureAddModel = async () => {
         addModelForm.encoderFileList[0].raw || addModelForm.encoderFileList[0]
       const decoderFile =
         addModelForm.decoderFileList[0].raw || addModelForm.decoderFileList[0]
-      const ext = modelFileExtension.value
-      if (!encoderFile.name.endsWith(ext)) {
-        proxy.$message.warning(t('validate.encoderFormatError', { ext }))
+      if (!isModelFile(encoderFile.name)) {
+        proxy.$message.warning(t('validate.encoderFormatError', { ext: modelFileExtension.value }))
         return
       }
-      if (!decoderFile.name.endsWith(ext)) {
-        proxy.$message.warning(t('validate.decoderFormatError', { ext }))
+      if (!isModelFile(decoderFile.name)) {
+        proxy.$message.warning(t('validate.decoderFormatError', { ext: modelFileExtension.value }))
         return
       }
     } else if (isRkllm.value && addModelForm.modelType === 'qwen3_5') {
@@ -1230,9 +1879,8 @@ const sureAddModel = async () => {
       }
       const file =
         addModelForm.modelFileList[0].raw || addModelForm.modelFileList[0]
-      const ext = modelFileExtension.value
-      if (!file.name.endsWith(ext)) {
-        proxy.$message.warning(t('validate.uploadFormatError', { ext }))
+      if (!isModelFile(file.name)) {
+        proxy.$message.warning(t('validate.uploadFormatError', { ext: modelFileExtension.value }))
         return
       }
     }
@@ -1381,6 +2029,11 @@ onMounted(() => {
     }).catch(() => {})
   }
   refreshModelRepository()
+  if (route.query.cloud === 'provider') {
+    nextTick(() => openProviderManager())
+  } else if (route.query.cloud === 'model') {
+    nextTick(() => openCloudModelDialog())
+  }
 })
 
 
@@ -1443,6 +2096,29 @@ onMounted(() => {
     &.active { color: var(--primary-color); background: transparent; border-bottom-color: var(--primary-color); font-weight: 600; }
   }
   .tab-count { margin-left: 5px; color: inherit; background: transparent; font-size: 12px; font-weight: 400; }
+  .source-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin: -4px 0 16px;
+  }
+  .source-tab {
+    display: inline-flex;
+    align-items: center;
+    min-height: 30px;
+    padding: 4px 11px;
+    border: 1px solid var(--border-color);
+    border-radius: 15px;
+    background: var(--bg-panel);
+    color: var(--text-secondary);
+    font: inherit;
+    font-size: 12px;
+    cursor: pointer;
+    &:hover { border-color: var(--border-hover); color: var(--text-primary); }
+    &:focus-visible { outline: 2px solid var(--focus-ring, var(--primary-color)); outline-offset: 2px; }
+    &.active { border-color: var(--primary-color); background: var(--primary-color); color: #fff; }
+    &.active .tab-count { color: #fff; }
+  }
 
   .model-grid {
     display: grid;
@@ -1498,7 +2174,33 @@ onMounted(() => {
     overflow: hidden;
     text-overflow: ellipsis;
   }
+  .card-description {
+    margin-top: 5px;
+    color: var(--text-secondary);
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    font-size: 12px;
+    line-height: 18px;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+  }
   .model-type-tag { padding: 0; background: transparent; color: var(--text-secondary); font-size: 12px; line-height: 18px; }
+  .cloud-source-tag {
+    margin-left: 8px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    color: var(--primary-color);
+    background: var(--bg-subtle);
+    font-size: 11px;
+    line-height: 16px;
+  }
+  .cloud-status {
+    color: var(--text-secondary);
+    &.available { color: var(--success-color); }
+    &.error { color: var(--danger-color, #f56c6c); }
+    &.disabled { color: var(--text-secondary); }
+  }
   .model-metadata {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -1531,6 +2233,7 @@ onMounted(() => {
     .model-grid { grid-template-columns: minmax(0, 1fr); }
     .type-tabs { flex-basis: 100%; gap: 0 4px; }
     .type-tab { padding-inline: 8px; }
+    .source-tabs { margin-top: 0; }
     .repo-page-heading { align-items: flex-start; }
   }
 }
@@ -1642,5 +2345,54 @@ onMounted(() => {
 }
 .form-content {
   width: calc(100% - 50px);
+}
+
+.cloud-dialog-hint {
+  margin: 0 0 14px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cloud-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0 18px;
+}
+.inline-field { display: flex; gap: 8px; width: 100%; }
+.field-unit { margin-left: 8px; color: var(--text-secondary); font-size: 12px; }
+.field-hint { margin-top: 4px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
+.provider-toolbar {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  .cloud-dialog-hint { margin-bottom: 10px; }
+}
+.provider-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin: -2px 0 12px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+.cloud-test-result {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 4px;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--text-secondary);
+  background: var(--bg-subtle);
+  overflow-wrap: anywhere;
+  &.ok { color: var(--success-color); }
+  &.error { color: var(--danger-color, #f56c6c); }
+}
+@media (max-width: 820px) {
+  .cloud-form-grid { grid-template-columns: minmax(0, 1fr); }
 }
 </style>

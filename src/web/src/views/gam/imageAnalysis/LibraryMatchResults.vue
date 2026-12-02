@@ -11,6 +11,9 @@
         <div>{{ $t('imageAnalysis.matchedName') }}: {{ target.matchInfo.name || target.matchInfo.personId || target.matchInfo.matchId || '-' }}</div>
         <div>{{ $t('imageAnalysis.matchedLibrary') }}: {{ target.matchInfo.groupName || target.matchInfo.groupId || '-' }}</div>
         <div>{{ $t('imageAnalysis.matchScore') }}: {{ formatScore(target.matchInfo.matchDegree) }}</div>
+        <div v-if="hasSimilarity(target)">
+          {{ $t('imageAnalysis.cosineSimilarity') }}: {{ formatSimilarity(target.matchInfo.similarity) }}
+        </div>
       </div>
     </div>
   </div>
@@ -22,6 +25,12 @@ const props = defineProps({ targets: { type: Array, default: () => [] } })
 const matches = computed(() => props.targets.filter(target => !target.filtered && target.matchInfo?.matched === true))
 // Similarity is already on the service's 0–100 scale; it is not detector confidence.
 const formatScore = score => typeof score === 'number' && Number.isFinite(score) && score >= 0 ? score.toFixed(2) : '-'
+const hasSimilarity = target => typeof target.matchInfo?.similarity === 'number' && target.matchInfo.similarity >= -1
+const formatSimilarity = value => {
+  const num = Number(value)
+  if (!Number.isFinite(num) || num < 0) return '-'
+  return `${(num * 100).toFixed(1)}%`
+}
 </script>
 
 <style scoped>

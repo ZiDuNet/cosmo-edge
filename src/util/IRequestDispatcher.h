@@ -20,6 +20,9 @@ struct RequestDispatchContext {
     std::string uri;
     std::string credential;
     std::string principal;
+    // Server-derived role for the authenticated principal. Never populated
+    // from request JSON or headers.
+    std::string role;
     std::string http_method;
     std::string upload_id;
     std::string upload_offset;

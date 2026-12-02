@@ -29,6 +29,9 @@ public:
     // Override the system trust store with a PEM CA bundle for private PKI.
     void SetCaBundlePath(const std::string& ca_bundle_path);
 
+    // Per-request TLS peer/host verification. Defaults to enabled.
+    void SetSslVerify(bool verify);
+
     void AppendHeader(const std::string& key, const std::string& value);
 
     // Clears existing data and sets new data
@@ -66,6 +69,7 @@ private:
     std::string result_content_type_;
     std::string interface_name_;
     std::string ca_bundle_path_;
+    bool ssl_verify_{true};
     HttpRequestHandler* result_handler_;
     std::vector<std::string> header_;
     std::vector<std::unique_ptr<MimePart>> mime_parts_;

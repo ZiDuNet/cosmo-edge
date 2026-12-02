@@ -89,6 +89,7 @@ void DetTarget2MsgTarget(const AiDetectRstEl& target, MsgPTaskTarget& msgTarget)
         msgTarget.matchInfo.setPicCount  = target.matchInfo.setPicCount;
         msgTarget.matchInfo.matchId      = target.matchInfo.match_id;
         msgTarget.matchInfo.matchDegree  = target.matchInfo.match_degree;
+        msgTarget.matchInfo.similarity   = target.matchInfo.similarity;
         msgTarget.matchInfo.groupId      = target.matchInfo.group_id;
         msgTarget.matchInfo.groupName    = target.matchInfo.group_name;
         msgTarget.matchInfo.matched      = target.matchInfo.matched;

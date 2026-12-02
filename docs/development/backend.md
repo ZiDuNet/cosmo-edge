@@ -68,12 +68,45 @@ Layer 3 (接口层)         cosmo_api
 | `COSMO_TARGET_ARCH`             | `aarch64`  | 目标架构：`aarch64` 或 `x86_64`       |
 | `COSMO_NN_USE_SOPHON_BACKEND`   | `ON`       | 启用 Sophon TPU 后端                  |
 | `COSMO_NN_USE_CPU_BACKEND`      | `OFF`      | 启用 CPU / ONNX Runtime 后端          |
+| `COSMO_NN_USE_RKNN_BACKEND`     | `OFF`      | 启用 Rockchip RKNN NPU 后端           |
+| `COSMO_NN_USE_CUDA_BACKEND`     | `OFF`      | 启用 ORT CUDA/TensorRT 执行提供者     |
+| `COSMO_NN_USE_AMD_BACKEND`      | `OFF`      | 启用 ORT ROCm/MIGraphX/VitisAI 执行提供者 |
+| `COSMO_NN_USE_OPENVINO_BACKEND` | `OFF`      | 启用 OpenVINO CPU/GPU/NPU 后端        |
 | `COSMO_ENABLE_OPENH264`         | 自动       | 启用 OpenH264（CPU 后端时自动开启）   |
 | `COSMO_DEV_MODE`                | `OFF`      | 开发模式，跳过看门狗等生产校验        |
 | `COSMO_MODEL_GUARD`             | 自动       | 链接 `libcosmo_model_guard.so`（Sophon 默认开启） |
 | `BUILD_TESTS`                   | `OFF`      | 构建 `cosmo-tests`，含 Catch2 + gcov  |
 
 `COSMO_NN_USE_SOPHON_BACKEND` 和 `COSMO_NN_USE_CPU_BACKEND` 互斥。选择 CPU 后端时会自动启用 `COSMO_ENABLE_OPENH264` 并禁用 `COSMO_MODEL_GUARD`。
+
+### 运行时推理后端注册表
+
+`src/nn/backend/backend_registry.cc` 在启动时探测本机后端并打印
+`[BackendRegistry]` 清单。编译只决定“候选后端”，实际可用性由设备节点、
+执行提供者动态库**及其 ELF `DT_NEEDED` 依赖闭包**共同决定，避免出现
+“provider 存在但 TensorRT/cuDNN 运行时缺失”的假阳性。模型配置中的
+`infer_engine` 按以下名称选择：
+
+| 名称 | 运行时 | 探测条件 |
+| --- | --- | --- |
+| `cpu` | ONNX Runtime CPU | 始终可用 |
+| `cuda` | ONNX Runtime CUDA | NVIDIA 设备 + provider 及其依赖（cuBLAS/cuDNN/cuFFT/cuRAND）可解析 |
+| `tensorrt` | ONNX Runtime TensorRT | NVIDIA 设备 + provider 及其依赖（`libnvinfer`/`libnvonnxparser`/cuDNN）可解析 |
+| `rocm` | ONNX Runtime ROCm | AMD GPU（`/dev/kfd` + render node）+ ROCm 提供者 |
+| `migraphx` | ONNX Runtime MIGraphX | AMD GPU + MIGraphX 提供者 |
+| `vitisai` | ONNX Runtime VitisAI | AMD NPU（`/dev/accel/accel0`）+ VitisAI 提供者 |
+| `openvino` | OpenVINO | CPU 插件；GPU/NPU 需对应插件和 Intel 设备 |
+| `rknn` | RKNN | `/dev/rknpu` |
+| `bmrt` | Sophon BMRT | `/dev/bmdev-ctl` |
+
+`auto` 按 CUDA、ROCm、MIGraphX、VitisAI、OpenVINO 的顺序选择首个可用项，
+最终回退编译期后端或 CPU。请求的后端不可用时记录告警并回退，不会阻止服务启动。
+告警中包含具体缺失项，例如
+`unusable: missing libnvinfer.so.10 (needed by libonnxruntime_providers_tensorrt.so)`。
+
+清单始终包含全部 9 个后端条目：`compiled=false` 表示当前固件未编译该后端，
+`available=false` 表示编译了但本机运行时不可用。运行中的实例可通过
+`POST /gtw/cwai/System/InferenceBackends` 查询同一份清单，用于页面提示与远程排障。
 
 ## 服务层与依赖注入
 

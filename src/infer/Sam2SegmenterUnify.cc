@@ -27,7 +27,8 @@ util::ErrorEnum Sam2SegmenterUnify::Init() {
         // SAM2 contains encoder+decoder; current SDK does not support chaining, use single model for now
         cosmo::nn::DefaultComponent::Options options;
         segmenter_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_,
+                                                          GetDeviceType(cfg_path_));
     } catch (const std::exception &e) {
         LOG_ERRO("Init SDK SAM2 Segmenter Failed. CfgPath:{} ModelPath:{}, {}", cfg_path_, model_path_,
                  e.what());

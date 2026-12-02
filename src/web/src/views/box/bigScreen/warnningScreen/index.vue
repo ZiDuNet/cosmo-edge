@@ -11,7 +11,7 @@
         
         <div class="alert-body">
           <div class="alert-left">
-            <div v-if="checkPropertyKey(currentSocketData, 'recognition') && currentSocketData.property.recognition.matchDegree != '-1'" class="warn-two-body">
+            <div v-if="checkPropertyKey(currentSocketData, 'recognition') && recognitionSimilarity(currentSocketData.property.recognition) !== ''" class="warn-two-body">
               <div class="event-image-container">
                 <div class="event-image-item">
                   <el-image :src="currentSocketData.detectedPicture" fit="contain">
@@ -33,7 +33,7 @@
 
               <div class="match-info">
                 <span class="match-name">{{ currentSocketData.property.recognition.matchName }}</span>
-                <span class="match-score">{{ formatSimilarity(currentSocketData.property.recognition.matchDegree) }}</span>
+                <span class="match-score">{{ formatSimilarity(recognitionSimilarity(currentSocketData.property.recognition)) }}</span>
               </div>
             </div>
             
@@ -64,6 +64,9 @@
       <div class="screen-control">
         <button type="button" class="screen-btn" :class="{ 'is-active': screenType === 1 }" :aria-pressed="screenType === 1" @click="switchScreen(1)">{{ t('event.oneScreen') }}</button>
         <button type="button" class="screen-btn" :class="{ 'is-active': screenType === 4 }" :aria-pressed="screenType === 4" @click="switchScreen(4)">{{ t('event.fourScreens') }}</button>
+        <button type="button" class="screen-btn" :class="{ 'is-active': screenType === 6 }" :aria-pressed="screenType === 6" @click="switchScreen(6)">{{ t('event.sixScreens') }}</button>
+        <button type="button" class="screen-btn" :class="{ 'is-active': screenType === 9 }" :aria-pressed="screenType === 9" @click="switchScreen(9)">{{ t('event.nineScreens') }}</button>
+        <button type="button" class="screen-btn" :class="{ 'is-active': screenType === 16 }" :aria-pressed="screenType === 16" @click="switchScreen(16)">{{ t('event.sixteenScreens') }}</button>
       </div>
       <div class="time">{{ currentTime }}</div>
       <div class="right-tools">
@@ -83,6 +86,22 @@
               <span>{{ t('event.channelList') }}</span>
               <button type="button" class="panel-icon" :title="t('action.refresh')" :aria-label="t('action.refresh')" @click="refreshCameraList"><el-icon><Refresh /></el-icon></button>
             </div>
+            <div class="wall-tools">
+              <el-select v-model="selectedGroup" size="small" clearable placeholder="全部分组" @change="applyCameraFilter">
+                <el-option label="全部分组" value="" />
+                <el-option v-for="group in cameraGroups" :key="group" :label="group" :value="group" />
+              </el-select>
+              <div class="patrol-row">
+                <el-checkbox v-model="patrolEnabled" size="small" @change="applyPatrol">轮巡</el-checkbox>
+                <el-select v-model="patrolSeconds" size="small" style="width: 82px" :disabled="!patrolEnabled" @change="applyPatrol">
+                  <el-option :value="10" label="10 秒" />
+                  <el-option :value="15" label="15 秒" />
+                  <el-option :value="30" label="30 秒" />
+                  <el-option :value="60" label="60 秒" />
+                </el-select>
+                <el-button size="small" @click="stopAllCameras">清空</el-button>
+              </div>
+            </div>
             <div class="exseach">
               <el-input size="small" :placeholder="t('event.searchKeyword')" maxlength="32" v-model="cameraFilterText">
                 <template #prefix>
@@ -93,7 +112,7 @@
                 <el-tree id="onboarding-camera-tree" ref="tree" class="filter-tree" :data="camearList" :highlight-current="true" node-key="id" default-expand-all :filter-node-method="filterNode">
                   <template #default="{ data }">
                     <div class="custom-tree-node" :class="{ 'is-assigned': visiblePreviewWindows[data.id]?.length, 'is-active-preview': data.id && data.id === playedCameraList[currentSelectedIndex]?.id }" @dblclick="handleCameraNodeClick(data)">
-                      <div v-if="data.labelI18nKey === 'common.all'" class="channel-group">
+                      <div v-if="data.labelI18nKey === 'common.all' || data.isGroup" class="channel-group">
                         <span>{{ nodeLabel(data) }}</span>
                         <span class="channel-count">{{ data.children?.length || 0 }}</span>
                       </div>
@@ -171,8 +190,8 @@
             <template v-if="eventList.length > 0">
               <template v-for="(event, index) in eventList" :key="index">
               <div v-if="dateFormat(event.timestamp) && (index === 0 || dateFormat(event.timestamp).slice(0, 10) !== dateFormat(eventList[index - 1].timestamp).slice(0, 10))" class="event-date">{{ dateFormat(event.timestamp).slice(0, 10) }}</div>
-              <div class="event-item" :class="{ 'has-comparison': checkPropertyKey(event, 'recognition') && event.property.recognition.matchDegree != '-1' }" @click="eventDetail(event)">
-                <div v-if="checkPropertyKey(event,'recognition') && event.property.recognition.matchDegree != '-1'" class="event-image2">
+              <div class="event-item" :class="{ 'has-comparison': checkPropertyKey(event, 'recognition') && recognitionSimilarity(event.property.recognition) !== '' }" @click="eventDetail(event)">
+                <div v-if="checkPropertyKey(event,'recognition') && recognitionSimilarity(event.property.recognition) !== ''" class="event-image2">
                   <div class="event-image2-body">
                     <el-image :src="event.detectedPicture" fit="contain">
                       <template #error>
@@ -195,9 +214,9 @@
                     <span>{{ t('event.baseImage') }}</span>
                   </div>
 
-                  <div class="match-div" v-if="event.property.recognition.matchName && event.property.recognition.matchDegree != '-1'">
+                  <div class="match-div" v-if="event.property.recognition.matchName && recognitionSimilarity(event.property.recognition) !== ''">
                     {{ event.property.recognition.matchName }}
-                    {{ formatSimilarity(event.property.recognition.matchDegree) }}
+                    {{ formatSimilarity(recognitionSimilarity(event.property.recognition)) }}
                   </div>
                 </div>
                 <div v-else class="event-image">
@@ -282,6 +301,11 @@ import { t, localeColon, currentLocale } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import { formatSimilarity } from '@/utils/format'
 
+const recognitionSimilarity = (recognition) => {
+  const value = Number(recognition?.similarity)
+  return Number.isFinite(value) && value !== -1 ? value : ''
+}
+
 const { proxy } = getCurrentInstance()
 const $API = proxy.$API
 
@@ -304,13 +328,20 @@ const recordDrawerVisible = ref(true)
 const settingDialogVisible = ref(false)
 const cameraFilterText = ref('')
 const camearList = ref([])
+const allCameras = ref([])
+const cameraGroups = ref([])
+const selectedGroup = ref('')
+const patrolEnabled = ref(false)
+const patrolSeconds = ref(15)
+let patrolTimer = null
+let patrolOffset = 0
 const emptyWindow = () => ({
   id: '',
   name: '',
   taskList: [],
   runAlgorithmId: ''
 })
-const playedCameraList = ref(Array.from({ length: 4 }, emptyWindow))
+const playedCameraList = ref(Array.from({ length: 16 }, emptyWindow))
 let layoutRestored = false
 let refreshingCameras = false
 let cameraRefreshTimer = null
@@ -425,7 +456,8 @@ const nodeLabel = (data) => {
 const visiblePreviewWindows = computed(() => {
   const windows = Object.create(null)
   playedCameraList.value.forEach((camera, index) => {
-    if (!camera.id || (screenType.value === 1 && index !== currentSelectedIndex.value)) return
+    if (!camera.id || index >= screenType.value) return
+    if (screenType.value === 1 && index !== currentSelectedIndex.value) return
     const id = String(camera.id)
     if (!windows[id]) windows[id] = []
     windows[id].push(index + 1)
@@ -541,7 +573,7 @@ const updateTime = () => {
 const switchScreen = (type) => {
   const prevSelectedIndex = currentSelectedIndex.value
   screenType.value = type
-  currentSelectedIndex.value = prevSelectedIndex
+  currentSelectedIndex.value = prevSelectedIndex < type ? prevSelectedIndex : 0
   localStorage.setItem(
     'screenStatus',
     JSON.stringify({
@@ -576,7 +608,7 @@ const getDefaultOverlayAlgorithmId = (taskList) => {
 }
 
 const handleCameraNodeClick = (node) => {
-  if (node.labelI18nKey === 'common.all' || node.label === '全部') return
+  if (node.labelI18nKey === 'common.all' || node.label === '全部' || node.isGroup || node.children?.length) return
   if (node.channelType == 0 && node.status == 0)
     return proxy.$message.error(t('event.cameraOffline'))
   cameraDrawerVisible.value = false
@@ -653,9 +685,13 @@ const refreshCameraList = async () => {
       label: row.channelName,
       status: row.channelStatus,
       channelType: row.channelType,
+      group: row.channelGroup || '',
+      channelGroup: row.channelGroup || '',
       taskList: Array.isArray(row.taskList) ? row.taskList : []
     }))
-    camearList.value = [{ id: -1, labelI18nKey: 'common.all', children: cameras }]
+    allCameras.value = cameras
+    cameraGroups.value = [...new Set(cameras.map(camera => camera.group).filter(Boolean))].sort()
+    rebuildCameraTree()
     const camerasById = new Map(cameras.map(camera => [String(camera.id), camera]))
     // Reconcile the current layout on later requests, including edits made during the fetch.
     const assignments = layoutRestored ? playedCameraList.value : getInitialAssignments(camerasById)
@@ -681,6 +717,94 @@ const refreshCameraList = async () => {
   } finally {
     refreshingCameras = false
   }
+}
+
+const rebuildCameraTree = () => {
+  const filtered = selectedGroup.value
+    ? allCameras.value.filter(camera => camera.group === selectedGroup.value)
+    : allCameras.value
+  if (selectedGroup.value) {
+    camearList.value = [{ id: -1, labelI18nKey: 'common.all', children: filtered }]
+    return
+  }
+  const grouped = new Map()
+  const ungrouped = []
+  filtered.forEach(camera => {
+    if (!camera.group) {
+      ungrouped.push(camera)
+      return
+    }
+    if (!grouped.has(camera.group)) grouped.set(camera.group, [])
+    grouped.get(camera.group).push(camera)
+  })
+  const groupNodes = [...grouped.entries()].map(([group, children]) => ({
+    id: `group:${group}`,
+    label: group,
+    isGroup: true,
+    children
+  }))
+  if (ungrouped.length) {
+    groupNodes.push({ id: 'group:__ungrouped__', label: '未分组', isGroup: true, children: ungrouped })
+  }
+  camearList.value = [{
+    id: -1,
+    labelI18nKey: 'common.all',
+    children: groupNodes.length ? groupNodes : filtered
+  }]
+}
+
+const applyCameraFilter = () => {
+  patrolOffset = 0
+  rebuildCameraTree()
+}
+
+const patrolCandidates = () => {
+  const group = selectedGroup.value
+  return allCameras.value.filter(camera =>
+    (!group || camera.group === group) &&
+    (Number(camera.channelType) === 3 || Number(camera.status) === 1)
+  )
+}
+
+const patrolTick = () => {
+  const candidates = patrolCandidates()
+  if (!candidates.length) return
+  const slots = Math.max(1, Number(screenType.value) || 1)
+  const start = patrolOffset % candidates.length
+  const next = Array.from({ length: slots }, (_, index) => candidates[(start + index) % candidates.length])
+  playedCameraList.value = playedCameraList.value.map((slot, index) => {
+    if (index >= slots) return slot
+    const camera = next[index]
+    return {
+      id: camera.id,
+      name: camera.label,
+      taskList: camera.taskList,
+      runAlgorithmId: getDefaultOverlayAlgorithmId(camera.taskList)
+    }
+  })
+  patrolOffset = (start + slots) % candidates.length
+  currentSelectedIndex.value = 0
+}
+
+const applyPatrol = () => {
+  if (patrolTimer) {
+    clearInterval(patrolTimer)
+    patrolTimer = null
+  }
+  if (!patrolEnabled.value) return
+  patrolTick()
+  patrolTimer = setInterval(patrolTick, Math.max(5, Number(patrolSeconds.value) || 15) * 1000)
+}
+
+const stopAllCameras = () => {
+  patrolEnabled.value = false
+  if (patrolTimer) {
+    clearInterval(patrolTimer)
+    patrolTimer = null
+  }
+  playedCameraList.value = Array.from({ length: 16 }, emptyWindow)
+  currentSelectedIndex.value = 0
+  isVideoFullScreen.value = null
 }
 
 const refreshVisibleCameras = () => {
@@ -929,10 +1053,10 @@ const checkPropertyKey = (data, key) => {
 onMounted(() => {
   queryPopUpParam()
   const screen = readSavedLayout('screenStatus')
-  if (screen && [1, 4].includes(screen.screenType)) {
+  if (screen && [1, 4, 6, 9, 16].includes(screen.screenType)) {
     screenType.value = screen.screenType
     const index = Number(screen.currentSelectedIndex)
-    currentSelectedIndex.value = Number.isInteger(index) && index >= 0 && index < 4 ? index : 0
+    currentSelectedIndex.value = Number.isInteger(index) && index >= 0 && index < screenType.value ? index : 0
   }
   void refreshCameraList()
   cameraRefreshTimer = setInterval(refreshVisibleCameras, 30000)
@@ -958,6 +1082,10 @@ onMounted(() => {
 })
 
 onBeforeUnmount(() => {
+  if (patrolTimer) {
+    clearInterval(patrolTimer)
+    patrolTimer = null
+  }
   clearInterval(cameraRefreshTimer)
   document.removeEventListener('visibilitychange', refreshVisibleCameras)
   clearAlertTimers()
@@ -1175,6 +1303,23 @@ button:focus-visible {
   }
 }
 
+.wall-tools {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.patrol-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.patrol-row .el-button {
+  margin-left: auto;
+}
+
 .exseach {
   display: flex;
   flex: 1;
@@ -1268,6 +1413,9 @@ button:focus-visible {
   overflow: hidden;
   &.grid-1 { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
   &.grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  &.grid-6 { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+  &.grid-9 { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(3, minmax(0, 1fr)); }
+  &.grid-16 { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: repeat(4, minmax(0, 1fr)); }
 }
 
 .video-item {

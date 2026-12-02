@@ -39,6 +39,16 @@ void from_json(const nlohmann::json& j, MsgQueryDeviceStatusSend& v) {
     JSON_OPT(j, v, resData);
 }
 
+void to_json(nlohmann::json& j, const MsgQueryRuntimeMetricsSend& v) {
+    to_json(j, static_cast<const MsgSendHead&>(v));
+    j["resData"] = v.resData;
+}
+
+void from_json(const nlohmann::json& j, MsgQueryRuntimeMetricsSend& v) {
+    from_json(j, static_cast<MsgSendHead&>(v));
+    JSON_OPT(j, v, resData);
+}
+
 void from_json(const nlohmann::json& j, MsgQueryDeviceInfoSend::ResData& v) {
     JSON_OPT(j, v, devInfoList);
 }
@@ -77,6 +87,26 @@ void to_json(nlohmann::json& j, const MsgQueryHardwareResourceSend::ResData& v) 
     j["customScore"] = v.customScore;
     j["itemList"]    = v.itemList;
     j["accelerator"] = v.accelerator;
+}
+
+void from_json(const nlohmann::json& j, MsgQueryRuntimeMetricsSend::ResData& v) {
+    JSON_OPT(j, v, sampledAtMs);
+    JSON_OPT(j, v, networkRxBytes);
+    JSON_OPT(j, v, networkTxBytes);
+    JSON_OPT(j, v, decodedFrames);
+    JSON_OPT(j, v, inferenceFrames);
+    JSON_OPT(j, v, processedFrames);
+    JSON_OPT(j, v, activePreviewStreams);
+}
+
+void to_json(nlohmann::json& j, const MsgQueryRuntimeMetricsSend::ResData& v) {
+    j["sampledAtMs"]          = v.sampledAtMs;
+    j["networkRxBytes"]       = v.networkRxBytes;
+    j["networkTxBytes"]       = v.networkTxBytes;
+    j["decodedFrames"]        = v.decodedFrames;
+    j["inferenceFrames"]      = v.inferenceFrames;
+    j["processedFrames"]      = v.processedFrames;
+    j["activePreviewStreams"] = v.activePreviewStreams;
 }
 
 void from_json(const nlohmann::json& j, MsgQueryDeviceStatusSend::ResData& v) {

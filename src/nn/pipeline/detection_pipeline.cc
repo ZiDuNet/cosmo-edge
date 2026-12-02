@@ -2,12 +2,15 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <nlohmann/json.hpp>
 
 #include "nn/pipeline/pipeline_utils.h"
 #include "nn/utils/person_attribute_layout.h"
+#include "util/Log.h"
 
 namespace cosmo::nn {
 
@@ -665,6 +668,199 @@ Status GenericDetectorPipeline::ParseDetectionOutput(std::vector<std::vector<Obj
                                 selected_thresholds_, selected_classnames_, outputs, GetRknnOutputResize());
 }
 
+// ============================= D-FINE ====================================
+
+Status DfineDetPipeline::Init(const PipelineConfig& config, const std::string& model_path,
+                              DeviceType device_type, int device_id, IProfiler* profiler,
+                              const std::string& tokenizer_path, const std::string& word_table_path) {
+    model_info_.algorithmcode = config.algorithm_code;
+    model_info_.reduce        = config.reduce;
+    model_info_.type          = "dfine_det";
+
+    class_names_.clear();
+    class_thresholds_.clear();
+    for (const auto& label : config.labels) {
+        try {
+            const int id = std::stoi(label.id);
+            class_names_[id] = label.name;
+            if (!label.threshold.empty())
+                class_thresholds_[id] = label.threshold.front();
+        } catch (const std::exception&) {
+            LOG_WARN("[DfineDetPipeline] Ignoring non-numeric label id '{}'", label.id);
+        }
+    }
+
+    InferenceInputSize selected;
+    std::string size_error;
+    const bool has_declared_sizes = !config.input_sizes.sizes.empty();
+    if (!ResolveInferenceInputSize(config.input_sizes, config.requested_input_size, selected, size_error))
+        return Status(COSMO_NN_ERR_INVALID_CFG, size_error);
+
+    for (const auto& mc : config.models) {
+        nlohmann::json p = pipeline_utils::ParseJsonObject(mc.params_json);
+        p["is_bgr"]      = false;
+        p["normalize_mean"]  = {0.f, 0.f, 0.f};
+        p["normalize_scale"] = 0.00392156862745098f;
+        p["gravity"]         = 0;
+        if (has_declared_sizes)
+            p["input_size"] = {selected.height, selected.width};
+
+        ModelInfo model;
+        model.name           = mc.name;
+        model.filename       = mc.file_name;
+        model.file_md5       = mc.file_md5;
+        model.input_contract = pipeline_utils::ReadString(p, "rknn_input_contract", std::string());
+        model.max_batch      = mc.max_batch;
+        max_batch_           = mc.max_batch;
+        if (has_declared_sizes) {
+            model.input_sizes         = config.input_sizes.sizes;
+            model.selected_input_size = selected;
+        }
+
+        bool has_target_size_input = false;
+        for (const auto& in_def : mc.inputs) {
+            InputNodeInfo input;
+            input.name = in_def.name;
+
+            if (in_def.name.find("orig_target") != std::string::npos ||
+                in_def.name.find("target_size") != std::string::npos) {
+                input.shape     = {mc.max_batch, 2};
+                input.data_type = 4;  // int64
+                has_target_size_input = true;
+            } else {
+                input.shape = in_def.shape;
+                if (has_declared_sizes)
+                    input.shape = {1, 3, selected.height, selected.width};
+                input.data_type = in_def.data_type;
+                input.ops       = MakeDetPreprocess(p);
+            }
+            model.input_node_infos.push_back(std::move(input));
+        }
+        if (!has_target_size_input)
+            return Status(COSMO_NN_ERR_INVALID_CFG,
+                          "D-FINE model must expose a second orig_target_sizes input");
+        if (model.input_node_infos.size() != 2)
+            return Status(COSMO_NN_ERR_INVALID_CFG, "D-FINE expects exactly two model inputs");
+
+        if (mc.outputs.size() != 3)
+            return Status(COSMO_NN_ERR_INVALID_CFG,
+                          "D-FINE expects labels, boxes and scores outputs");
+
+        const float conf_thresh = pipeline_utils::ReadFloat(p, "confidence_threshold", 0.25f);
+        const int top_k         = pipeline_utils::ReadInt(p, "top_k", 300);
+
+        for (size_t i = 0; i < mc.outputs.size(); ++i) {
+            const auto& out_def = mc.outputs[i];
+            OutputNodeInfo output;
+            output.name      = out_def.name;
+            output.shape     = out_def.shape;
+            output.data_type = out_def.data_type;
+            if (i == 0) {
+                auto post                = std::make_unique<YoloPost>("dfine_postprocess");
+                post->nms_threshold      = 0.f;
+                post->nms_detection_conf = conf_thresh;
+                post->top_k              = top_k;
+                output.op                = std::move(post);
+            }
+            model.output_node_infos.push_back(std::move(output));
+        }
+        model_info_.models.push_back(std::move(model));
+    }
+
+    InitThresholdsAndLabels();
+    InitNetInputSize();
+    return InitGraph(model_path, device_type, device_id, profiler, tokenizer_path);
+}
+
+Status DfineDetPipeline::Forward(std::initializer_list<std::vector<std::shared_ptr<Blob>>> inputs) {
+    if (inputs.size() != 1 || inputs.begin()->empty())
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "D-FINE expects one image group");
+
+    const auto& images = *inputs.begin();
+    if (images.size() > static_cast<size_t>(max_batch_))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "D-FINE batch exceeds model capacity");
+
+    image_sizes_.clear();
+    BlobDesc size_desc;
+    size_desc.name        = "orig_target_sizes";
+    size_desc.device_type = DEVICE_NAIVE;
+    size_desc.data_type   = DATA_TYPE_INT64;
+    size_desc.dims        = {static_cast<int>(images.size()), 2};
+
+    auto size_blob = std::make_shared<Blob>(size_desc, true);
+    if (!size_blob->GetHandle().base)
+        return Status(COSMO_NN_ERR_NET, "Failed to allocate D-FINE target-size input");
+    auto* sizes = static_cast<int64_t*>(size_blob->GetHandle().base);
+
+    for (size_t i = 0; i < images.size(); ++i) {
+        if (!images[i])
+            return Status(COSMO_NN_ERR_INVALID_INPUT, "D-FINE received a null image");
+        Size size;
+        RETURN_ON_FAIL(NetUtils::GetImageSize(images[i]->GetBlobDesc().dims,
+                                              images[i]->GetBlobDesc().data_format, size));
+        image_sizes_.push_back(size);
+        sizes[i * 2 + 0] = size.width;
+        sizes[i * 2 + 1] = size.height;
+    }
+
+    std::vector<std::shared_ptr<Blob>> size_group = {size_blob};
+    return RunGraph({images, size_group});
+}
+
+Status DfineDetPipeline::ParseDetectionOutput(std::vector<std::vector<ObjectInfoV1>>& outputs) {
+    outputs.clear();
+    auto blobs = GetGraphOutput();
+    if (blobs.size() != 1 || !blobs[0])
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "D-FINE expects one decoded output");
+
+    const auto& desc = blobs[0]->GetBlobDesc();
+    if (desc.data_type != DATA_TYPE_FLOAT || desc.dims.size() != 3 || desc.dims[2] != 6 ||
+        image_sizes_.empty() || static_cast<size_t>(desc.dims[0]) < image_sizes_.size())
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "Invalid D-FINE decoded output layout");
+
+    const float* data = static_cast<const float*>(blobs[0]->GetHandle().base);
+    if (!data)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "D-FINE decoded output is empty");
+
+    for (size_t b = 0; b < image_sizes_.size(); ++b) {
+        const float width  = static_cast<float>(image_sizes_[b].width);
+        const float height = static_cast<float>(image_sizes_[b].height);
+        std::vector<ObjectInfoV1> objects;
+        const float* rows = data + b * static_cast<size_t>(desc.dims[1]) * 6;
+
+        for (int i = 0; i < desc.dims[1]; ++i) {
+            const float* row = rows + static_cast<size_t>(i) * 6;
+            const float score = row[4];
+            if (!std::isfinite(score) || score <= 0.f || score > 1.f)
+                continue;
+
+            const int class_id = static_cast<int>(std::lround(row[5]));
+            const auto threshold = class_thresholds_.find(class_id);
+            if (threshold != class_thresholds_.end() && score < threshold->second)
+                continue;
+
+            const float x1 = std::max(0.f, std::min(width, row[0]));
+            const float y1 = std::max(0.f, std::min(height, row[1]));
+            const float x2 = std::max(0.f, std::min(width, row[2]));
+            const float y2 = std::max(0.f, std::min(height, row[3]));
+            if (x2 <= x1 || y2 <= y1)
+                continue;
+
+            ObjectInfoV1 object;
+            object.x1 = x1;
+            object.y1 = y1;
+            object.x2 = x2;
+            object.y2 = y2;
+            const auto name = class_names_.find(class_id);
+            object.infos.push_back(
+                {score, class_id, name != class_names_.end() ? name->second : std::to_string(class_id)});
+            objects.push_back(std::move(object));
+        }
+        outputs.push_back(std::move(objects));
+    }
+    return Status{COSMO_NN_OK};
+}
+
 // ===================== Auto-Registration ==================================
 
 REGISTER_MODEL_PIPELINE("yolov5_det", YoloV5DetPipeline);
@@ -676,5 +872,7 @@ REGISTER_MODEL_PIPELINE("yolo26_det", Yolo26DetPipeline);
 REGISTER_MODEL_PIPELINE("yolo26_person_attributes", Yolo26PersonAttributesPipeline);
 REGISTER_MODEL_PIPELINE("yolo26_obb_det", Yolo26ObbPipeline);
 REGISTER_MODEL_PIPELINE("detector", GenericDetectorPipeline);
+REGISTER_MODEL_PIPELINE("dfine_det", DfineDetPipeline);
+REGISTER_MODEL_PIPELINE("dfine", DfineDetPipeline);
 
 }  // namespace cosmo::nn

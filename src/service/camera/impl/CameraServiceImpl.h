@@ -12,6 +12,8 @@
 #include <vector>
 
 #include "service/camera/ICameraService.h"
+#include "service/camera/ICameraGroupService.h"
+#include "service/camera/ICameraRuntimeStatusService.h"
 #include "service/camera/impl/CameraTaskTypes.h"
 #include "util/Log.h"
 #include "util/PeriodicTimer.h"
@@ -40,6 +42,24 @@ public:
           channelName(std::move(o.channelName)),
           url(std::move(o.url)),
           channelType(o.channelType),
+          decoder(std::move(o.decoder)),
+          motionGateEnabled(o.motionGateEnabled),
+          motionGateMode(std::move(o.motionGateMode)),
+          motionGateSensitivity(o.motionGateSensitivity),
+          motionGateMinAreaPercent(o.motionGateMinAreaPercent),
+          motionGateHeartbeatSec(o.motionGateHeartbeatSec),
+          motionGateSampleInterval(o.motionGateSampleInterval),
+          channelGroup(std::move(o.channelGroup)),
+          groupId(std::move(o.groupId)),
+          guangtieIndexCode(std::move(o.guangtieIndexCode)),
+          guangtieRegionIndexCode(std::move(o.guangtieRegionIndexCode)),
+          guangtieRegionName(std::move(o.guangtieRegionName)),
+          guangtieProtocol(std::move(o.guangtieProtocol)),
+          guangtieStatusName(std::move(o.guangtieStatusName)),
+          guangtieStreamType(o.guangtieStreamType),
+          guangtieTokenExpireAt(o.guangtieTokenExpireAt),
+          guangtieLastRefreshAt(o.guangtieLastRefreshAt),
+          guangtieGuardEnabled(o.guangtieGuardEnabled),
           tasks_(std::move(o.tasks_)),
           conf_file_path_(std::move(o.conf_file_path_)),
           conf_task_list_(std::move(o.conf_task_list_)),
@@ -52,6 +72,24 @@ public:
     std::string channelName;
     std::string url;
     int channelType{0};
+    std::string decoder{"auto"};
+    bool motionGateEnabled{false};
+    std::string motionGateMode{"heartbeat"};
+    int motionGateSensitivity{60};
+    double motionGateMinAreaPercent{0.15};
+    int motionGateHeartbeatSec{15};
+    int motionGateSampleInterval{3};
+    std::string channelGroup;
+    std::string groupId;
+    std::string guangtieIndexCode;
+    std::string guangtieRegionIndexCode;
+    std::string guangtieRegionName;
+    std::string guangtieProtocol;
+    std::string guangtieStatusName;
+    int guangtieStreamType{1};
+    int64_t guangtieTokenExpireAt{0};
+    int64_t guangtieLastRefreshAt{0};
+    bool guangtieGuardEnabled{false};
 
     // ---- Per-camera task runtime state (not persisted) ----
     mutable std::shared_mutex task_mtx_;  // Protects tasks_
@@ -88,7 +126,9 @@ using CameraEntityPtr = std::shared_ptr<CameraEntity>;
 // Custom JSON deserialization for shared_ptr<CameraEntity> (CameraEntity is non-movable)
 void from_json(const nlohmann::json& j, CameraEntityPtr& v);
 
-class CameraServiceImpl : public ICameraService {
+class CameraServiceImpl : public ICameraService,
+                          public ICameraGroupService,
+                          public ICameraRuntimeStatusService {
 public:
     CameraServiceImpl();
     ~CameraServiceImpl() override;
@@ -102,7 +142,29 @@ public:
     util::ErrorEnum Update(MsgCameraInfo& config) override;
     util::ErrorEnum Delete(const std::string& cameraId) override;
     std::vector<MsgCameraInfo> Query(const std::string& channelName, int channelStatus, int pageNum,
-                                     int pageSize, size_t& total) override;
+                                     int pageSize, size_t& total,
+                                     const std::string& channelGroup = "",
+                                     const std::string& groupId      = "") override;
+
+    // ---- Camera group management ----
+    util::ErrorEnum ListGroups(std::vector<CameraGroupNode>& groups,
+                               CameraGroupUnassignedCounts& unassigned) override;
+    util::ErrorEnum AddGroup(CameraGroup& group) override;
+    util::ErrorEnum UpdateGroup(const CameraGroup& group) override;
+    util::ErrorEnum DeleteGroup(const std::string& groupId, bool moveContents) override;
+    util::ErrorEnum AssignCameras(const std::vector<std::string>& cameraIds,
+                                  const std::string& groupId) override;
+    util::ErrorEnum SortGroups(const std::vector<CameraGroup>& groups) override;
+
+    // ---- Aggregated per-camera runtime status ----
+    util::ErrorEnum GetRuntimeStatus(const std::string& videoChannelId,
+                                     cosmo::CameraRuntimeStatus& status) override;
+    util::ErrorEnum GetRuntimeStatusPage(const std::string& channelName, int channelStatus,
+                                         int pageNum, int pageSize, size_t& total,
+                                         const std::string& channelGroup, const std::string& groupId,
+                                         std::vector<cosmo::CameraRuntimeStatus>& rows) override;
+    util::ErrorEnum SelfCheck(const std::string& videoChannelId, const std::string& algorithmCode,
+                              int timeoutMs, cosmo::CameraSelfCheckReport& report) override;
 
     util::ErrorEnum ModifyTaskParam(const std::string& cameraId, const std::string& algorithmId,
                                     MsgTaskConfig& params) override;
@@ -171,6 +233,13 @@ private:
     // ---- Config persistence ----
     void LoadConfig();
     bool SaveConfig();
+    void LoadGroups();
+    bool SaveGroups();
+    CameraGroup* FindGroupLocked(const std::string& groupId);
+    const CameraGroup* FindGroupLocked(const std::string& groupId) const;
+    bool IsDescendantLocked(const std::string& candidateId, const std::string& ancestorId) const;
+    bool GroupNameExistsLocked(const std::string& name, const std::string& parentId,
+                               const std::string& excludeId) const;
     util::ErrorEnum SetTaskEnabled(const std::string& cameraId, const std::string& algorithmId, bool enable,
                                    bool respectSchedule);
 
@@ -200,7 +269,7 @@ private:
     void InitCameraChannel(CameraEntityPtr camera);
     void DestroyCameraChannel(CameraEntityPtr camera);
     void LoadCameraTaskList(CameraEntityPtr camera);
-    bool SaveCameraTaskList(const CameraEntityPtr& camera);
+    bool SaveCameraTaskList(const CameraEntityPtr& camera, bool allow_empty = false);
     util::ErrorEnum SaveTask(const std::string& cameraId, const std::string& algorithmId,
                              const MsgTaskConfig& params, const std::string& scheduleId, bool enable);
     util::ErrorEnum MakeCameraTask(const CameraEntityPtr& camera, CameraTaskPtr task);
@@ -233,8 +302,12 @@ private:
     mutable std::shared_mutex mtx_;
     std::string conf_file_path_{"camera"};
     std::string conf_file_name_{"cameraList.json"};
+    std::string conf_group_file_name_{"cameraGroups.json"};
+    mutable std::shared_mutex group_mtx_;
+    std::vector<CameraGroup> groups_;
+    int group_code_num_{0};
 
-    size_t max_camera_count_{32};
+    size_t max_camera_count_{256};
     size_t channel_code_num_{0};
     std::vector<CameraEntityPtr> cameras_;
     std::unique_ptr<PeriodicTimer> timer_;

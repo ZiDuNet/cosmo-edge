@@ -8,8 +8,13 @@ namespace cosmo {
 namespace media {
 
     std::unique_ptr<VideoDecoder> VideoDecoder::Create(size_t name, void* mediaHandle) {
+        return Create(name, mediaHandle, VideoDecoderMode::kAuto);
+    }
+
+    std::unique_ptr<VideoDecoder> VideoDecoder::Create(size_t name, void* mediaHandle,
+                                                       VideoDecoderMode mode) {
         static_cast<void>(mediaHandle);  // CPU backend doesn't need device handle
-        return std::make_unique<VideoDecoderCpu>(name);
+        return std::make_unique<VideoDecoderCpu>(name, mode);
     }
 
     VideoDecoderCapability VideoDecoder::Probe(VideoCodecType type) {

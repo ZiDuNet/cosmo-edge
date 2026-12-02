@@ -34,6 +34,7 @@ struct MsgConditionEvent : public MsgConditionPage, public MsgConditionDuration 
     std::string propType;          // Target attribute type      used for vehicle type
     std::string propDirection;     // Target attribute direction used for vehicle direction
     int reportStatus{-1};
+    int reviewStatus{-1};
     std::string language;
 };
 
@@ -189,6 +190,10 @@ struct MsgEventUnit {
     std::string video;
     std::string videostructured;
     int reportStatus{0};
+    int reviewStatus{0};
+    std::string reviewNote;
+    std::string reviewedBy;
+    int64_t reviewedAt{0};
     std::string property;
     friend void to_json(nlohmann::json& j, const MsgEventUnit& v);
     friend void from_json(const nlohmann::json& j, MsgEventUnit& v);

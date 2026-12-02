@@ -417,7 +417,12 @@ const handleAlgorithmChange = async (val) => {
       const metadata = typeof raw === 'string' ? JSON.parse(raw) : raw
       parameterFields.value = filterPictureLibraryParams(metadata?.params || [], detail?.resData?.algorithmProcessdata)
         .filter(field => field.key && field.key !== 'atomicCode')
-      parameterValues.value = Object.fromEntries(parameterFields.value.map(field => [field.key, String(field.defaultValue ?? '')]))
+      parameterValues.value = Object.fromEntries(parameterFields.value.map(field => {
+        let value = String(field.defaultValue ?? '')
+        // 1:N face matching needs a stricter floor than the legacy 80 default.
+        if (field.key === 'param.limitScore' && (!value || Number(value) < 88)) value = '88'
+        return [field.key, value]
+      }))
     } catch (error) { console.error('Image parameter loading failed', error) }
     finally { if (selectedAlgorithm.value === val) loadingParameters.value = false }
   }

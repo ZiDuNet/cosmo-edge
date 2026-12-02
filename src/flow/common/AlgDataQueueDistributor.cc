@@ -27,12 +27,16 @@ void AlgDataQueueDistributor::UpdateSubTask(AlgDataTask& taskGroup, AlgTaskUnit&
     });
     if (it != taskGroup.tasks.end()) {
         // Update fps
+        const float previous_fps = taskGroup.max_task_fps;
         it->fps = newTask.fps;
         // Update the sub-task's queue pointer to prevent holding the old queue and causing a memory leak
         if (newTask.que && it->que != newTask.que) {
             it->que = newTask.que;
         }
         UpdateTaskMaxFps(taskGroup);
+        if (taskGroup.max_task_fps != previous_fps) {
+            taskGroup.fps_gate.ChangeFps(0.0f, taskGroup.max_task_fps);
+        }
         LOG_INFO("[{}] Modify Queue:{}/{} Action:{} FlowId:{} Update Fps:{}, QueName:{}", name_,
                  newTask.channel_id, newTask.task_id, newTask.actionId, newTask.flowActionId, newTask.fps,
                  newTask.que->Name());
@@ -41,6 +45,7 @@ void AlgDataQueueDistributor::UpdateSubTask(AlgDataTask& taskGroup, AlgTaskUnit&
 
     taskGroup.tasks.push_back(newTask);
     UpdateTaskMaxFps(taskGroup);
+    taskGroup.fps_gate.ChangeFps(0.0f, taskGroup.max_task_fps);
     LOG_INFO("[{}] Add Queue:{}/{} Action:{} FlowId:{} Update Fps:{}, QueName:{}", name_, newTask.channel_id,
              newTask.task_id, newTask.actionId, newTask.flowActionId, newTask.fps, newTask.que->Name());
     return;
@@ -90,6 +95,7 @@ bool AlgDataQueueDistributor::RegistProcQueue(AlgTaskUnit newTask) {
     taskGroup.group_id     = util::GenerateUUID();
     taskGroup.que          = newTask.que;
     taskGroup.max_task_fps = newTask.fps;
+    taskGroup.fps_gate.ChangeFps(0.0f, newTask.fps);
     if (newTask.fps > max_fps_) {
         max_fps_ = newTask.fps;
     }
@@ -115,6 +121,9 @@ bool AlgDataQueueDistributor::RemoveProcQueue(AlgTaskUnit newTask) {
             sign_ += 1;
             taskGroup.tasks.erase(it);
             UpdateMaxFps();
+            if (!taskGroup.tasks.empty()) {
+                taskGroup.fps_gate.ChangeFps(0.0f, taskGroup.max_task_fps);
+            }
             LOG_INFO("{} groupId:{} Remove Queue:{}/{} Action:{} FlowId:{} Success", name_,
                      taskGroup.group_id, newTask.channel_id, newTask.task_id, newTask.actionId,
                      newTask.flowActionId);
@@ -154,6 +163,9 @@ bool AlgDataQueueDistributor::RemoveProcQueue(AlgTaskUnit newTask) {
                 it->flowActionId, newTask.flowActionId);
             taskGroup.tasks.erase(it);
             UpdateMaxFps();
+            if (!taskGroup.tasks.empty()) {
+                taskGroup.fps_gate.ChangeFps(0.0f, taskGroup.max_task_fps);
+            }
             if (taskGroup.tasks.empty()) {
                 LOG_INFO("{} Remove Queue Group {} via fallback", name_, taskGroup.group_id);
                 tasks_.erase(itGroup);
@@ -188,15 +200,13 @@ float AlgDataQueueDistributor::GetMaxFps() {
 int AlgDataQueueDistributor::DistributorData(AlgDataPtr Data) {
     in_fps_ = input_fps_calc_.Fps();
     data_index_++;
-    UpdateCtrlFps();
     if (!Data) {
         return 0;
     }
     int msgCount = 0;
-    std::shared_lock<std::shared_mutex> lock(task_mtx_);
+    std::unique_lock<std::shared_mutex> lock(task_mtx_);
     for (auto& taskGroup : tasks_) {
-        if (out_fps_ctl_.IsFilter(data_index_, taskGroup.max_task_fps,
-                                  Data->firstTimePoint)) {  // Frame rate filtering
+        if (taskGroup.fps_gate.IsFilter(data_index_, taskGroup.max_task_fps, Data->firstTimePoint)) {
             continue;
         }
 
@@ -213,16 +223,14 @@ int AlgDataQueueDistributor::DistributorData(AlgDataPtr Frame, VideoFramePtr Dat
                                              std::function<AlgDataPtr(AlgDataPtr, VideoFramePtr)> func) {
     in_fps_ = input_fps_calc_.Fps();
     data_index_++;
-    UpdateCtrlFps();
     if (!Data) {
         return 0;
     }
     int msgCount      = 0;
     AlgDataPtr inData = nullptr;
-    std::shared_lock<std::shared_mutex> lock(task_mtx_);
+    std::unique_lock<std::shared_mutex> lock(task_mtx_);
     for (auto& taskGroup : tasks_) {
-        if (out_fps_ctl_.IsFilter(data_index_, taskGroup.max_task_fps,
-                                  Frame->firstTimePoint)) {  // Frame rate filtering
+        if (taskGroup.fps_gate.IsFilter(data_index_, taskGroup.max_task_fps, Frame->firstTimePoint)) {
             continue;
         }
 
@@ -242,12 +250,11 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
     AlgFrameDistributionPlan plan;
     in_fps_ = input_fps_calc_.Fps();
     data_index_++;
-    UpdateCtrlFps();
     if (!frame) {
         return plan;
     }
 
-    std::shared_lock<std::shared_mutex> lock(task_mtx_);
+    std::unique_lock<std::shared_mutex> lock(task_mtx_);
     for (auto& task_group : tasks_) {
         const bool metadata_only_group =
             !task_group.tasks.empty() &&
@@ -266,7 +273,7 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
             }
             continue;
         }
-        if (out_fps_ctl_.IsFilter(data_index_, task_group.max_task_fps, frame->firstTimePoint)) {
+        if (task_group.fps_gate.IsFilter(data_index_, task_group.max_task_fps, frame->firstTimePoint)) {
             continue;
         }
         if (!task_group.que) {
@@ -276,6 +283,7 @@ AlgFrameDistributionPlan AlgDataQueueDistributor::PrepareFrameDistribution(AlgDa
             task_group.que->RecordDiscard();
             continue;
         }
+        plan.requires_host_frame = true;
         plan.native_inference_eligible |=
             std::any_of(task_group.tasks.begin(), task_group.tasks.end(), [](const AlgTaskUnit& task) {
                 return task.actionId == AADetect_Code || task.actionId == AAClassify_Code ||
@@ -320,15 +328,13 @@ int AlgDataQueueDistributor::DistributorData(const std::string& channelId, AlgDa
                                              std::function<AlgDataPtr(AlgDataPtr, std::string)> func) {
     in_fps_ = input_fps_calc_.Fps();
     data_index_++;
-    UpdateCtrlFps();
     if (!Data) {
         return 0;
     }
     int msgCount = 0;
-    std::shared_lock<std::shared_mutex> lock(task_mtx_);
+    std::unique_lock<std::shared_mutex> lock(task_mtx_);
     for (auto& taskGroup : tasks_) {
-        if (out_fps_ctl_.IsFilter(data_index_, taskGroup.max_task_fps,
-                                  Data->firstTimePoint)) {  // Frame rate filtering
+        if (taskGroup.fps_gate.IsFilter(data_index_, taskGroup.max_task_fps, Data->firstTimePoint)) {
             continue;
         }
 
@@ -370,17 +376,6 @@ void AlgDataQueueDistributor::UpdateTaskMaxFps(AlgDataTask& taskGroup) {
         maxFps  = it->fps;
     }
     taskGroup.max_task_fps = maxFps;
-}
-
-void AlgDataQueueDistributor::UpdateCtrlFps() {
-    // Update once every 100 frames; can be changed to timed update in the future
-    if ((data_index_ < 200) || (0 == data_index_ % 100)) {
-        double infps   = in_fps_;
-        double absDiff = std::abs(infps - out_fps_ctl_.GetRealFps());
-        if (absDiff > 0.1) {
-            out_fps_ctl_.SetRealFps(in_fps_);
-        }
-    }
 }
 
 std::vector<AlgDataTask> AlgDataQueueDistributor::GetBindTasks() {

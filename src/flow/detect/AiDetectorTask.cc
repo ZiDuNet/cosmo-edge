@@ -2,6 +2,10 @@
 // Split from AiDetector.cc to reduce file size (DEBT-007).
 
 #include "flow/detect/AiDetector.h"
+
+#include <algorithm>
+#include <cmath>
+
 #include "util/Log.h"
 
 static constexpr const char* kTag = "AI-DETECTER ";
@@ -66,8 +70,37 @@ float AiDetector::DeltaFpsForTask(const std::string& channel_id, float requested
 }
 
 bool AiDetector::CanAccept(const std::string& channel_id, float requested_fps) const {
+    // Placement must use the configured budget, not the adaptive measured
+    // capacity. A busy instance reporting a lower measured budget would
+    // otherwise reject every new channel and the manager keeps creating new
+    // ONNX Runtime sessions (observed: 19 sessions for 50 channels). The
+    // measured value still drives queue depth and backpressure.
     return ai_detector_fps::CanAccept(channel_list_, channel_id, requested_fps, max_reuse_count_,
                                       instance_fps_budget_, reuse_profile_);
+}
+
+float AiDetector::MeasuredCapacityFps() const {
+    const auto stats = duration_stat.ComputeStats(15000);
+    if (stats.count < 30 || stats.duration_ns <= 0) {
+        return 0.0f;
+    }
+
+    const float avg_ms =
+        static_cast<float>(stats.duration_ns) / static_cast<float>(stats.count) / 1000000.0f;
+    // Ignore windows polluted by model load / first-run graph construction.
+    if (avg_ms <= 0.0f || avg_ms > 200.0f) {
+        return 0.0f;
+    }
+    return 1000.0f / avg_ms;
+}
+
+float AiDetector::GetInstanceFpsBudget() const {
+    float budget = instance_fps_budget_;
+    const float measured = MeasuredCapacityFps();
+    if (measured > 0.0f) {
+        budget = std::min(budget, measured * 0.90f);
+    }
+    return std::max(budget, 1.0f);
 }
 
 bool AiDetector::AddTask(const std::string& channel_id, const std::string& task) {
@@ -93,6 +126,7 @@ bool AiDetector::AddTask(const std::string& channel_id, const std::string& task,
             }
             LOG_INFO("{}[{} {}] Add Task[{}] To Channel:{} Fps:{}.", kTag, name_, uuid, task, channel_id,
                      binding_fps);
+            SetProcQueSize();
             return true;
         }
     }
@@ -110,6 +144,7 @@ bool AiDetector::AddTask(const std::string& channel_id, const std::string& task,
 
     LOG_INFO("{}[{} {}] Add New Task[{}] To Channel:{} Fps:{}.", kTag, name_, uuid, task, channel_id,
              binding_fps);
+    SetProcQueSize();
     return true;
 }
 
@@ -132,6 +167,7 @@ bool AiDetector::RemoveTask(const std::string& channel_id, const std::string& ta
                         task_areas_.erase(task);
                         overview_rec_insts_.erase(task);
                     }
+                    SetProcQueSize();
                     return true;
                 }
             }
@@ -146,17 +182,24 @@ bool AiDetector::RemoveTask(const std::string& channel_id, const std::string& ta
 }
 
 void AiDetector::SetProcQueSize() {
-    size_t que_max_size  = 64;
-    size_t que_size_base = 10;
-    auto que_in_fps      = data_queue->GetInFps();
-    if (que_in_fps <= 5.5f) {
-        que_max_size = que_size_base * 2 * media::kQueueSizeCoefficient;
-    } else if (que_in_fps <= 10.5f) {
-        que_max_size = que_size_base * 5 * media::kQueueSizeCoefficient;
-    } else {
-        que_max_size = que_size_base * 10 * media::kQueueSizeCoefficient;
-    }
-
+    // Bound detector backlog by the instance's configured load, not by a
+    // constant that grows independently of channel count. At 5 fps per
+    // channel a 250 ms buffer keeps latency low while leaving enough slack
+    // for short inference stalls. A larger fixed queue only hides overload
+    // and pins one full-resolution I420 frame per slot.
+    constexpr float kQueueBufferSeconds = 0.25f;
+    constexpr size_t kMinQueueDepth     = 4;
+    constexpr size_t kMaxQueueDepth     = 24;
+    const float assigned_fps            = AssignedFps();
+    const auto target_depth =
+        static_cast<size_t>(std::ceil(std::max(0.0f, assigned_fps) * kQueueBufferSeconds));
+    // The queue keeps at most one pending frame per channel (newest wins), so
+    // it must be able to hold every channel at once; otherwise a channel can
+    // still be evicted before the scheduler sees it.
+    const size_t per_channel =
+        std::max<size_t>(kMinQueueDepth, channel_list_.size() + channel_list_.size() / 2);
+    const size_t que_max_size = std::clamp(std::max(target_depth, per_channel), kMinQueueDepth,
+                                           kMaxQueueDepth);
     data_queue->SetMaxSize(que_max_size);
 }
 

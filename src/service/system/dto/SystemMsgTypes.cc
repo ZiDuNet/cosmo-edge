@@ -58,6 +58,10 @@ void from_json(const nlohmann::json& j, MsgGpuInfo& v) {
     JSON_OPT(j, v, gpumemavailable);
     JSON_OPT(j, v, gpudevusage);
     JSON_OPT(j, v, gpuCapacity);
+    JSON_OPT(j, v, acceleratorType);
+    JSON_OPT(j, v, acceleratorVendor);
+    JSON_OPT(j, v, acceleratorName);
+    JSON_OPT(j, v, utilizationDetail);
     JSON_OPT(j, v, activePreviewPublishers);
     JSON_OPT(j, v, activePreviewStreams);
     JSON_OPT(j, v, activeRawPreviewStreams);
@@ -231,6 +235,10 @@ void to_json(nlohmann::json& j, const MsgGpuInfo& v) {
     j["gpumemavailable"]                    = v.gpumemavailable;
     j["gpudevusage"]                        = v.gpudevusage;
     j["gpuCapacity"]                        = v.gpuCapacity;
+    j["acceleratorType"]                    = v.acceleratorType;
+    j["acceleratorVendor"]                  = v.acceleratorVendor;
+    j["acceleratorName"]                    = v.acceleratorName;
+    j["utilizationDetail"]                  = v.utilizationDetail;
     j["activePreviewPublishers"]            = v.activePreviewPublishers;
     j["activePreviewStreams"]               = v.activePreviewStreams;
     j["activeRawPreviewStreams"]            = v.activeRawPreviewStreams;

@@ -9,8 +9,8 @@
 #include "nlohmann/json.hpp"
 #include "util/IRequestDispatcher.h"
 
-namespace SQLite {
-class Database;
+namespace cosmo::db {
+class SqlDatabase;
 }
 
 namespace cosmo::service {
@@ -67,7 +67,7 @@ private:
 
     std::filesystem::path root_;
     std::unique_ptr<IManagedResources> resources_;
-    std::unique_ptr<SQLite::Database> db_;
+    std::shared_ptr<cosmo::db::SqlDatabase> db_;
     nlohmann::json state_;
     std::mutex mutex_;
 };

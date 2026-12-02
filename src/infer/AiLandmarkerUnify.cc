@@ -26,7 +26,7 @@ util::ErrorEnum AiLandmarkerUnify::Init() {
 
     cosmo::nn::DefaultComponent::Options options;
     landmarker_ =
-        std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+        std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType(cfg_path_));
     LOG_DEBUG("Landmarker {} Init", model_path_);
 
     max_batch_size_ = static_cast<size_t>(landmarker_->GetMaxBatchSize());

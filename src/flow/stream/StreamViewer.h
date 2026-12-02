@@ -40,6 +40,19 @@ public:
     std::string GetAlgId() const {
         return alg_id_;
     }
+    /// Unique SRS/RTMP stream name for this viewer session. A channel can be
+    /// reopened many times while SRS still holds a stale publisher for the
+    /// previous session; reusing the channel id as the stream name then fails
+    /// with StreamBusy and the browser retries forever.
+    const std::string& GetStreamName() const {
+        return stream_name_;
+    }
+    void MarkZlmEdgeReady() {
+        zlm_edge_ready_.store(true, std::memory_order_release);
+    }
+    [[nodiscard]] bool ZlmEdgeReady() const {
+        return zlm_edge_ready_.load(std::memory_order_acquire);
+    }
     void HeartBeat();
 
     bool HeartBeatCheck();
@@ -90,6 +103,7 @@ private:
 
     std::string channel_id_;
     std::string alg_id_;
+    std::string stream_name_;
     uint64_t timed_preview_token_{0};
     AlgChannelPtr channel_inst_;
     bool data_packet_{false};    // Whether to use async_packet_queue_ queue
@@ -122,6 +136,7 @@ private:
 
     std::atomic<bool> stopped_{false};
     std::atomic<bool> preview_ready_{false};
+    std::atomic<bool> zlm_edge_ready_{false};
     bool packet_queue_attached_{false};
     bool frame_queue_attached_{false};
 };

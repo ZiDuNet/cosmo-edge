@@ -3,19 +3,99 @@
 #include "infer/AiClassifierUnify.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <exception>
 #include <iterator>
+#include <memory>
+#include <mutex>
 #include <numeric>
+#include <unordered_map>
+#include <vector>
 
 #include "util/Log.h"
 #include "util/UuidUtil.h"
 
 namespace cosmo {
+namespace {
+
+constexpr size_t kMaxClassifierReplicas = 8;
+
+size_t ClassifierReplicaTarget(const std::string& cfg_path) {
+    const char* raw = std::getenv("COSMO_AI_CLASSIFIER_REPLICAS");
+    if (raw != nullptr && *raw != '\0') {
+        try {
+            const auto parsed = std::stoul(raw);
+            if (parsed > 0) {
+                return std::min<size_t>(parsed, kMaxClassifierReplicas);
+            }
+        } catch (const std::exception&) {
+            LOG_WARN("Invalid COSMO_AI_CLASSIFIER_REPLICAS={}, using backend default", raw);
+        }
+    }
+
+    // NPU backends commonly serialize execution anyway; extra replicas only
+    // consume device memory. GPU/CPU backends benefit from a small replica set.
+    return GetDeviceType(cfg_path) == cosmo::nn::DEVICE_RKNN ? 1 : 4;
+}
+
+struct ClassifierSharedPool {
+    std::mutex mutex;
+    std::unordered_map<std::string, std::vector<AiClassifierUnifyPtr>> replicas;
+    std::unordered_map<std::string, size_t> cursor;
+};
+
+ClassifierSharedPool& SharedPool() {
+    static ClassifierSharedPool pool;
+    return pool;
+}
+
+}  // namespace
+
 AiClassifierUnify::AiClassifierUnify(const std::string& atomic_code, const std::string& json_path,
                                      const std::string& model_path)
     : atomic_code_(atomic_code), cfg_path_(json_path), model_path_(model_path) {}
 
 AiClassifierUnify::~AiClassifierUnify() {
     LOG_INFO("{}", "AiClassifierUnify Delete");
+}
+
+std::shared_ptr<AiClassifierUnify> AiClassifierUnify::AcquireShared(const std::string& atomic_code,
+                                                                    const std::string& json_path,
+                                                                    const std::string& model_path) {
+    const std::string key = atomic_code + "\n" + json_path + "\n" + model_path;
+    auto& pool            = SharedPool();
+    const size_t target   = ClassifierReplicaTarget(json_path);
+
+    std::lock_guard<std::mutex> lock(pool.mutex);
+    auto& list = pool.replicas[key];
+
+    while (list.size() < target) {
+        AiClassifierUnifyPtr instance;
+        try {
+            instance = std::make_shared<AiClassifierUnify>(atomic_code, json_path, model_path);
+            if (util::ErrorEnum::Success != instance->Init()) {
+                instance.reset();
+            }
+        } catch (const std::exception& e) {
+            LOG_WARN("Shared classifier init failed. Alg:{} Model:{} {}", atomic_code, model_path, e.what());
+            instance.reset();
+        }
+        if (!instance) {
+            break;
+        }
+        list.push_back(instance);
+        if (list.size() == 1) {
+            LOG_INFO("Shared classifier pool: alg:{} replicas:{} model:{}", atomic_code, target, model_path);
+        }
+    }
+
+    if (list.empty()) {
+        return nullptr;
+    }
+
+    auto& cursor = pool.cursor[key];
+    const auto index = cursor++ % list.size();
+    return list[index];
 }
 
 util::ErrorEnum AiClassifierUnify::Init() {
@@ -26,7 +106,7 @@ util::ErrorEnum AiClassifierUnify::Init() {
 
     cosmo::nn::DefaultComponent::Options options;
     classifier_ =
-        std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+        std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType(cfg_path_));
     LOG_DEBUG("DEBUG: Classifier {} Init", model_path_);
 
     max_batch_size_ = static_cast<size_t>(classifier_->GetMaxBatchSize());
@@ -112,6 +192,11 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         LOG_ERRO("{}", "Images Not Equal Rect Num");
         return util::ErrorEnum::InvalidParam;
     }
+
+    // A shared replica serializes its graph execution. The graph owns reusable
+    // intermediate blobs, so concurrent Forward calls on one instance would
+    // otherwise corrupt each other's state.
+    std::lock_guard<std::mutex> run_lock(run_mtx_);
 
     std::vector<std::shared_ptr<cosmo::nn::Blob>> image_blobs{};
     auto ret = ConvertImagesToBlobs(images, native_buffers, image_blobs);
@@ -239,6 +324,8 @@ util::ErrorEnum AiClassifierUnify::Classify(const std::vector<VideoFramePtr>& im
         LOG_ERRO("{}", "Input Datas Not Match");
         return util::ErrorEnum::InvalidParam;
     }
+
+    std::lock_guard<std::mutex> run_lock(run_mtx_);
 
     const bool needs_auxiliary = classifier_->NeedsImageAuxiliary();
     std::vector<VideoFramePtr> input_images;

@@ -9,6 +9,8 @@ int DataTypeUtils::GetBytesSize(DataType type) {
         return 2;
     } else if (type == DATA_TYPE_INT8 || type == DATA_TYPE_UINT8) {
         return 1;
+    } else if (type == DATA_TYPE_INT64) {
+        return 8;
     } else {
         LOGE("GetBytes Undefined.\n");
         return 0;
@@ -28,6 +30,8 @@ std::string DataTypeUtils::GetDataTypeString(DataType type) {
         return "int8";
     } else if (type == DATA_TYPE_UINT8) {
         return "uint8";
+    } else if (type == DATA_TYPE_INT64) {
+        return "int64";
     } else {
         return "";
     }

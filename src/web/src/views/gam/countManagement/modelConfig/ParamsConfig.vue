@@ -361,6 +361,10 @@ const TYPE_SCHEMA = computed(() => {
       common: ['input_size', 'gravity', 'confidence_threshold', 'top_k'],
       advanced: ['padding_color', 'normalize_mean', 'normalize_scale', 'is_bgr']
     },
+    dfine_det: {
+      common: ['input_size', 'confidence_threshold', 'top_k'],
+      advanced: []
+    },
     classify: {
       common: ['input_size', 'gravity', 'crop', 'crop_h_top', 'crop_h_bottom', 'crop_w_left', 'crop_w_right', 'square', 'square_mode'],
       advanced: ['padding_color', 'normalize_mean', 'normalize_scale', 'is_bgr']
@@ -400,6 +404,7 @@ const TYPE_SCHEMA = computed(() => {
   schemas.yolov9_det = schemas.yolov8_det
   schemas.yolov11_det = schemas.yolov8_det
   schemas.yolov12_det = schemas.yolov8_det
+  schemas.dfine = schemas.dfine_det
   schemas.qwen3_5 = schemas.qwen3vl
   return schemas
 })

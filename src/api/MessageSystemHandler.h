@@ -44,6 +44,8 @@ public:
                                           std::error_condition& errc);  //
     System::MsgQueryHardwareResourceSend Handle(System::MsgQueryHardwareResourceRecv&& data,
                                                 std::error_condition& errc);  //
+    System::MsgQueryRuntimeMetricsSend Handle(System::MsgQueryRuntimeMetricsRecv&& data,
+                                              std::error_condition& errc);  //
 
     System::MsgQueryTimeSend Handle(System::MsgQueryTimeRecv&& data, std::error_condition& errc);    //
     System::MsgNTPDateSend Handle(System::MsgNTPDateRecv&& data, std::error_condition& errc);        //

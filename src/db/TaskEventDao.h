@@ -19,6 +19,7 @@ struct QueryTaskEventCondition {
     std::vector<std::string> algorithm_codes;  // Algorithm code
     std::vector<std::string> categories;       // Category
     int report_status{-1};
+    int review_status{-1};  // 0=pending, 1=confirmed, 2=false positive, 3=ignored
     bool is_export_total_count{true};
     int page_num{1};
     int page_size{10};
@@ -58,6 +59,10 @@ struct TaskEventData {
     std::string extra_files;  // File list
     std::string property;     // Property in JSON format
     std::string targets;      // Event target list in JSON format
+    int review_status{0};
+    std::string review_note;
+    std::string reviewed_by;
+    int64_t reviewed_at{0};
 
     std::string lib_person_name;    // Person name
     std::string lib_person_number;  // Person number
@@ -77,6 +82,32 @@ struct TaskEventsResult {
     std::vector<TaskEventData> behavior_list;
 };
 
+struct LatestTaskEventData {
+    std::string event_id;
+    std::string camera_id;
+    int64_t timestamp{0};
+    std::string category;
+    std::string algorithm_code;
+};
+
+struct TaskEventDailyStats {
+    std::string date;  // Local calendar date, YYYY-MM-DD.
+    int64_t total{0};
+    int64_t pending_review{0};
+    int64_t confirmed{0};
+    int64_t false_positive{0};
+    int64_t ignored{0};
+};
+
+struct TaskEventOverviewStats {
+    int64_t total{0};
+    int64_t pending_review{0};
+    int64_t confirmed{0};
+    int64_t false_positive{0};
+    int64_t ignored{0};
+    std::vector<TaskEventDailyStats> daily;
+};
+
 class TaskEventDao : public DaoBase {
 public:
     explicit TaskEventDao(SQLite::Database& db);
@@ -84,6 +115,11 @@ public:
     void CreateTable();
     // Query task events (order: 0=DESC, 1=ASC)
     [[nodiscard]] TaskEventsResult Query(const QueryTaskEventCondition& condition, int order = 0) const;
+    /// Latest event per camera in a single query, used by runtime status pages.
+    [[nodiscard]] std::vector<LatestTaskEventData> QueryLatestByCameraIds(
+        const std::vector<std::string>& camera_ids) const;
+    /// All-time review totals plus local-calendar daily alarm counts.
+    [[nodiscard]] TaskEventOverviewStats QueryOverviewStats(int days) const;
     // Insert task event record
     bool Insert(const TaskEventData& data);
     // Atomically persist a real alarm and all contributing numerical decisions.
@@ -93,6 +129,8 @@ public:
     void RemoveItems(const std::vector<std::string>& list);
 
     bool UpdateRecordReportStatus(const std::string& rec_id, bool reported);
+    bool UpdateRecordReview(const std::string& rec_id, int review_status, const std::string& review_note,
+                            const std::string& reviewed_by, int64_t reviewed_at);
 
 private:
     std::string table_name_{"t_commonEvent"};

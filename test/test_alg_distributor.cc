@@ -96,6 +96,7 @@ TEST_CASE("AlgDataQueueDistributor plans before host frame materialization", "[D
     auto ready_plan       = dist.PrepareFrameDistribution(input);
     REQUIRE_FALSE(ready_plan.Empty());
     REQUIRE(ready_plan.queues.size() == 1);
+    CHECK(ready_plan.requires_host_frame);
     CHECK_FALSE(ready_plan.SupportsNativeInference());
 
     for (size_t index = 0; index < task.que->GetMaxSize(); ++index) {
@@ -108,6 +109,27 @@ TEST_CASE("AlgDataQueueDistributor plans before host frame materialization", "[D
     AlgDataQueueInfo status;
     REQUIRE(task.que->Status(status));
     CHECK(status.status.discardCount >= 1);
+}
+
+TEST_CASE("AlgDataQueueDistributor gates a live source to the task FPS", "[Distributor]") {
+    AlgDataQueueDistributor dist("fps_gate_dist");
+    auto task = makeTask("ch1", "t1", "a1", 5.0f);
+    REQUIRE(dist.RegistProcQueue(task));
+
+    const auto start = std::chrono::steady_clock::now();
+    int admitted     = 0;
+    for (int frame = 0; frame < 25; ++frame) {
+        auto input            = std::make_shared<AlgData>();
+        input->firstTimePoint = start + std::chrono::milliseconds(frame * 40);
+        const auto plan       = dist.PrepareFrameDistribution(input);
+        if (!plan.Empty()) {
+            ++admitted;
+            REQUIRE(plan.queues.size() == 1);
+            REQUIRE(plan.queues.front() == task.que);
+        }
+    }
+
+    CHECK(admitted == 5);
 }
 
 TEST_CASE("Eligible detection, classification and recognition queues share native frames", "[Distributor]") {
@@ -197,6 +219,7 @@ TEST_CASE("Channel lifecycle queues do not force host frame materialization", "[
     const auto plan       = dist.PrepareFrameDistribution(input);
 
     CHECK(plan.Empty());
+    CHECK_FALSE(plan.requires_host_frame);
     CHECK(channel_task.que->RestSize() == 1);
     CHECK(channel_task.que->Pop() == input);
 }

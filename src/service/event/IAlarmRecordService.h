@@ -5,6 +5,7 @@
 
 #include <string>
 #include <system_error>
+#include <unordered_map>
 #include <vector>
 
 #include "service/event/dto/AlarmRecordTypes.h"
@@ -29,6 +30,11 @@ public:
     virtual std::vector<cosmo::MsgEventUnit> QueryEvents(cosmo::MsgConditionEvent& condition,
                                                          int64_t& total) = 0;
 
+    /// One latest-event summary per camera, fetched in one database query.
+    /// Unknown cameras are simply absent from the returned map.
+    virtual std::unordered_map<std::string, AlarmLatestEvent> QueryLatestByCameraIds(
+        const std::vector<std::string>& camera_ids) = 0;
+
     /// Query raw alarm records with ordering options.
     /// @param condition Structured query condition.
     /// @param order     Sort order (0 = ascending, 1 = descending).
@@ -45,6 +51,20 @@ public:
     /// @param reported true if the record has been reported to the platform.
     /// @return true on success.
     virtual bool UpdateAlarmReportStatus(const std::string& record_id, bool reported) = 0;
+
+    /// Set the human review outcome for an alarm record.
+    /// @param record_id Alarm record identifier.
+    /// @param review_status 0=pending/reopen, 1=confirmed, 2=false positive, 3=ignored.
+    /// @param review_note Operator note (bounded by the API layer).
+    /// @param reviewed_by Operator display name.
+    /// @param record [out] Persisted review fields.
+    /// @return true when the record exists and was updated.
+    virtual bool UpdateAlarmReview(const std::string& record_id, int review_status,
+                                   const std::string& review_note, const std::string& reviewed_by,
+                                   AlarmReviewRecord& record) = 0;
+
+    /// Alarm review totals and local-calendar daily counts for the dashboard.
+    virtual AlarmOverviewStats QueryOverviewStats(int days) = 0;
 
     /// Insert a new alarm event record.
     /// @param unit Alarm record data (modified in-place with generated fields).

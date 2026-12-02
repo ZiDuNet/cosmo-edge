@@ -17,6 +17,7 @@ export class TaskRunner {
    * @param {object} [ctx.taskConfig] legacy single-task config
    * @param {number} [ctx.rampBatchSize]
    * @param {number} [ctx.rampBatchDelaySec]
+   * @param {number} [ctx.settleSec] quiet period after ramp before hold sampling
    * @param {AbortSignal} [ctx.signal]
    * @param {import('./logger.js').Logger} [logger]
    */
@@ -27,6 +28,7 @@ export class TaskRunner {
     this.bindings = normalizeBindings(ctx.bindings, this.tasks);
     this.rampBatchSize = Math.max(1, Number(ctx.rampBatchSize ?? 1));
     this.rampBatchDelaySec = Math.max(0, Number(ctx.rampBatchDelaySec ?? 15));
+    this.settleSec = Math.max(0, Number(ctx.settleSec ?? 0));
     this.signal = ctx.signal;
     this.log = logger;
     /** @type {string[]} videoChannelIds in bind order */
@@ -190,6 +192,10 @@ export class TaskRunner {
         }
 
         active = target;
+        if (this.settleSec > 0) {
+          this.log?.info(`[step ${i + 1}] settling ${this.settleSec}s before hold sampling`);
+          await sleepWithSignal(this.settleSec * 1000, this.signal);
+        }
         if (hooks?.onStepStart) {
           await hooks.onStepStart(step, active, this.expectedTaskEntries(active));
           throwIfAborted(this.signal);

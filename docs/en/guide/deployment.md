@@ -142,7 +142,7 @@ The production UDP discovery protocol accepts only `probe` queries. Network-card
 Stream environment variables set by the runtime scripts:
 
 ```bash
-COSMO_STREAM_PLAY_MODE=srs
+COSMO_STREAM_PLAY_MODE=srs-flv
 COSMO_STREAM_RTMP_BASE=rtmp://127.0.0.1:1936/live
 COSMO_STREAM_RTC_API_PORT=1985
 COSMO_STREAM_HTTP_PORT=18088

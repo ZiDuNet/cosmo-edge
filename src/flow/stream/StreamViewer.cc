@@ -2,6 +2,8 @@
 
 #include "flow/stream/StreamViewer.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cstdlib>
 
 #include "media/PreviewPipelineMetrics.h"
@@ -14,13 +16,23 @@
 namespace cosmo {
 
 namespace {
-    std::string BuildRtmpPushUrl(const std::string& channelId, const std::string& algId) {
+    std::string BuildStreamName(const std::string& channelId, const std::string& algId) {
+        static std::atomic<uint64_t> sequence{0};
+        const auto base = algId.empty() ? channelId : COSMO_FORMAT("{}_{}", channelId, algId);
+        // SRS rejects a publish while it still considers the previous
+        // publisher of the same name alive (StreamBusy). That stale
+        // publisher is not always visible through the SRS API, so every
+        // viewer session gets its own name and can never collide with it.
+        return COSMO_FORMAT("{}_{:x}_{:x}", base,
+                            static_cast<uint64_t>(util::GetMillisecondsFromSteadyClock()),
+                            sequence.fetch_add(1, std::memory_order_relaxed));
+    }
+
+    std::string BuildRtmpPushUrl(const std::string& streamName) {
         std::string base = util::GetEnvOrDefault("COSMO_STREAM_RTMP_BASE", "rtmp://127.0.0.1:1936/live");
         while (!base.empty() && base.back() == '/') {
             base.pop_back();
         }
-
-        const std::string streamName = algId.empty() ? channelId : COSMO_FORMAT("{}_{}", channelId, algId);
         return COSMO_FORMAT("{}/{}", base, streamName);
     }
 
@@ -91,6 +103,7 @@ void StreamViewer::Stop() {
 StreamViewer::StreamViewer(AlgChannelPtr channelInst, const std::string& channelId, const std::string& algId)
     : channel_id_(channelId),
       alg_id_(algId),
+      stream_name_(BuildStreamName(channelId, algId)),
       channel_inst_(channelInst),
       async_packet_queue_(
           std::make_shared<AsyncQueue<VideoPacketPtr>>("SourceViewerQueue " + channelId, 300)),
@@ -129,11 +142,14 @@ StreamViewer::StreamViewer(AlgChannelPtr channelInst, const std::string& channel
     if (algId.empty()) {
         ctrl_fps_ = attr.fps;
     } else {
-        // Algo preview: lower fps to keep OSD+encode stable under heavy inference load.
-        ctrl_fps_ = 10.0;
+        // Algorithm preview runs OSD over the decoded frame, so it is capped
+        // below the camera rate. Expose the cap so a lighter device can lower
+        // it and a strong GPU host can raise it without a rebuild.
+        const auto configured_fps = util::GetEnvIntOrDefault("COSMO_PREVIEW_ALG_FPS", 15);
+        ctrl_fps_                 = std::clamp(configured_fps, 1, 30);
     }
-    url = BuildRtmpPushUrl(channelId, algId);
-    LOG_INFO("{}/{} RTMP push URL prepared", channel_id_, alg_id_);
+    url = BuildRtmpPushUrl(stream_name_);
+    LOG_INFO("{}/{} RTMP push URL prepared: stream_name={}", channel_id_, alg_id_, stream_name_);
 
     out_fps_ctl_.ChangeFps(attr.fps, ctrl_fps_);
     const bool shouldEncodeForPreview = !((algId.empty()) && (attr.codec == "H264"));

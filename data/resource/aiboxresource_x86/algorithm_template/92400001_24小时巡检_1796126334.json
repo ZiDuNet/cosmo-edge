@@ -1,0 +1,18 @@
+{
+  "algorithmId": "92400001",
+  "algorithmCode": 92400001,
+  "algorithmName": "24小时巡检",
+  "algorithmCategory": 2,
+  "algorithmUsage": 1,
+  "checkType": 42626,
+  "createTime": 1796126334988,
+  "updateTime": 1796126334988,
+  "confVersionId": "default-92400001",
+  "algorithmMetadata": "{\"params\": [], \"region\": {\"heads\": [{\"defaultValue\": \"\", \"description\": \"区域名称：必填，限制32字符\", \"failedTip\": \"请输入长度小于32位且不包含空格的字符串\", \"isColumn\": true, \"key\": \"name\", \"name\": \"区域名称\", \"options\": null, \"range\": \"\", \"regexpr\": \"/^\\\\S{1,32}$/\", \"step\": null, \"type\": \"text\"}], \"areasTitle\": null}, \"regionType\": \"quadrilateral\", \"scheduleSupport\": false, \"enableShieldedRegion\": false, \"maxAreaCount\": 1, \"defaultFullScreen\": true}",
+  "algorithmProcessdata": "[{\"actionId\": \"BA_00001\", \"actionName\": \"视频解码\", \"remark\": \"\", \"flowActionId\": \"3c61bba4\", \"preFlowActionId\": \"-1\", \"configObject\": {\"webConfig\": {\"labelList\": [], \"labelFilterList\": [], \"metaDataParams\": [], \"atomic\": {}}, \"params\": []}, \"actionNameI18nKey\": \"resource.action.ba_00001.actionname\"}, {\"actionId\": \"DA_00003\", \"actionName\": \"语言视觉大模型\", \"remark\": \"\", \"flowActionId\": \"4a05a806\", \"preFlowActionId\": \"3c61bba4\", \"configObject\": {\"webConfig\": {\"labelList\": [], \"labelFilterList\": [], \"metaDataParams\": [], \"atomic\": {\"atomicCode\": \"8888999\", \"atomicName\": \"Qwen3VL\", \"position\": \"4a05a806\", \"labelList\": []}}, \"params\": [{\"key\": \"atomicCode\", \"value\": \"8888999\"}, {\"key\": \"fps\", \"value\": \"0.1\"}, {\"key\": \"advanced_mode\", \"value\": \"0\"}, {\"key\": \"keywords\", \"value\": \"描述画面中的人员、车辆和异常情况\"}, {\"key\": \"generationStyle\", \"value\": \"standard\"}, {\"key\": \"output_mode\", \"value\": \"describe\"}]}, \"actionNameI18nKey\": \"resource.action.da_00003.actionname\"}, {\"actionId\": \"BA_00011\", \"actionName\": \"巡检结果输出\", \"remark\": \"\", \"flowActionId\": \"7ec477cd\", \"preFlowActionId\": \"4a05a806\", \"configObject\": {\"webConfig\": {\"labelList\": [], \"labelFilterList\": [], \"metaDataParams\": [], \"atomic\": {}}, \"params\": [{\"key\": \"output.name\", \"value\": \"24小时巡检\"}]}, \"actionNameI18nKey\": \"resource.action.ba_00011.actionname\"}]",
+  "atomicList": "[{\"position\": \"4a05a806\", \"atomicCode\": \"8888999\", \"atomicName\": \"Qwen3VL\", \"labelList\": []}]",
+  "remark": "语言视觉大模型按低帧率描述画面并写入巡检结果，不产生告警。",
+  "description": "",
+  "algorithmNameI18nKey": "resource.algorithm.92400001.algorithmname",
+  "remarkI18nKey": "resource.algorithm.92400001.remark"
+}

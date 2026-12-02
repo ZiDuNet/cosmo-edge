@@ -2,8 +2,11 @@
 
 #include "api/MessageEventHandler.h"
 
+#include <algorithm>
 #include <chrono>
 #include <fstream>
+#include <map>
+#include <set>
 #include <unordered_set>
 
 #include "service/ai/IVisualDecisionService.h"
@@ -13,11 +16,14 @@
 #include "service/event/AlarmExport.h"
 #include "service/event/IAlarmRecordService.h"
 #include "service/event/LayaReviewStore.h"
+#include "service/event/NotificationInboxStore.h"
 #include "service/network/INetworkConfig.h"
 #include "util/DateTimeFormat.h"
 #include "util/ErrorCode.h"
+#include "util/HttpUrlUtil.h"
 #include "util/PathUtil.h"
 #include "util/TimeUtil.h"
+#include "util/UuidUtil.h"
 
 namespace cosmo {
 
@@ -58,6 +64,22 @@ Event::MsgDeleteSend MessageEventHandler::Handle(Event::MsgDeleteRecv&& data,
             ids.push_back(id);
     }
     response.resData = alarm_service_.DeleteEvents(ids);
+    return response;
+}
+
+Event::MsgSetReviewSend MessageEventHandler::Handle(Event::MsgSetReviewRecv&& data,
+                                                    std::error_condition& errc) const {
+    Event::MsgSetReviewSend response;
+    if (data.eventId.empty() || data.eventId.size() > 128 || data.reviewStatus < 0 || data.reviewStatus > 3 ||
+        data.reviewNote.size() > 500 || data.operatorName.size() > 64) {
+        errc = util::ErrorEnum::InvalidParam;
+        return response;
+    }
+    const std::string reviewer = data.operatorName.empty() ? "unknown" : data.operatorName;
+    if (!alarm_service_.UpdateAlarmReview(data.eventId, data.reviewStatus, data.reviewNote, reviewer,
+                                          response.resData)) {
+        errc = util::ErrorEnum::NoSuchId;
+    }
     return response;
 }
 
@@ -300,6 +322,358 @@ Event::MsgQueryPassengerFlowNumberSend MessageEventHandler::Handle(
 
     retData.resData.totalCount = retData.resData.numberList.size();
     return retData;
+}
+
+namespace {
+    nlohmann::json NotificationJson(const service::NotificationItem& item) {
+        return {{"id", item.id},
+                {"eventKey", item.id},
+                {"type", item.type},
+                {"level", item.level},
+                {"title", item.title},
+                {"body", item.body},
+                {"taskId", item.taskId},
+                {"channelId", item.channelId},
+                {"channelName", item.channelName},
+                {"algorithmCode", item.algorithmCode},
+                {"areaName", item.areaName},
+                {"detectedPicture", item.detectedPicture},
+                {"fullPicture", item.fullPicture},
+                {"video", item.video},
+                {"timestamp", item.timestamp},
+                {"read", item.readAt > 0},
+                {"readAt", item.readAt}};
+    }
+
+    nlohmann::json ChannelJson(const service::NotificationChannel& channel) {
+        return {{"id", channel.id},
+                {"name", channel.name},
+                {"type", channel.type},
+                {"url", channel.url},
+                {"secret", ""},
+                {"hasSecret", !channel.secret.empty()},
+                {"enabled", channel.enabled},
+                {"categories", channel.categories},
+                {"minLevel", channel.minLevel},
+                {"cooldownSeconds", channel.cooldownSeconds},
+                {"createdAt", channel.createdAt},
+                {"updatedAt", channel.updatedAt}};
+    }
+
+    nlohmann::json PolicyJson(const service::NotificationPolicy& policy) {
+        return {{"taskId", policy.taskId},
+                {"enabled", policy.enabled},
+                {"channelIds", policy.channelIds},
+                {"minLevel", policy.minLevel},
+                {"cooldownSeconds", policy.cooldownSeconds},
+                {"updatedAt", policy.updatedAt}};
+    }
+
+    nlohmann::json DeliveryJson(const service::NotificationDelivery& delivery) {
+        return {{"id", delivery.id},
+                {"eventId", delivery.eventId},
+                {"channelId", delivery.channelId},
+                {"channelName", delivery.channelName},
+                {"status", delivery.status},
+                {"attempts", delivery.attempts},
+                {"lastError", delivery.lastError},
+                {"createdAt", delivery.createdAt},
+                {"updatedAt", delivery.updatedAt}};
+    }
+}  // namespace
+
+Event::MsgNotificationPageSend MessageEventHandler::Handle(Event::MsgNotificationPageRecv&& data,
+                                                           std::error_condition& errc) const {
+    Event::MsgNotificationPageSend result;
+    if (data.pageNum < 1 || data.pageNum > 100000 || data.pageSize < 1 || data.pageSize > 200) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    auto page =
+        service::NotificationInboxStore::Instance().Page(data.pageNum, data.pageSize, data.unreadOnly);
+    nlohmann::json rows = nlohmann::json::array();
+    for (const auto& item : page.rows) {
+        rows.push_back(NotificationJson(item));
+    }
+    result.resData = {{"total", page.total}, {"unread", page.unread}, {"rows", std::move(rows)}};
+    return result;
+}
+
+Event::MsgNotificationUnreadSend MessageEventHandler::Handle(Event::MsgNotificationUnreadRecv&& /*data*/,
+                                                             std::error_condition& /*errc*/) const {
+    Event::MsgNotificationUnreadSend result;
+    result.resData = {{"count", service::NotificationInboxStore::Instance().UnreadCount()}};
+    return result;
+}
+
+Event::MsgNotificationMarkReadSend MessageEventHandler::Handle(Event::MsgNotificationMarkReadRecv&& data,
+                                                               std::error_condition& errc) const {
+    Event::MsgNotificationMarkReadSend result;
+    if (data.ids.empty() || data.ids.size() > 200) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    std::set<std::string> ids;
+    for (const auto& id : data.ids) {
+        if (id.empty() || id.size() > 128) {
+            errc = util::ErrorEnum::InvalidParam;
+            return result;
+        }
+        ids.insert(id);
+    }
+    result.resData = {
+        {"updated", service::NotificationInboxStore::Instance().MarkRead({ids.begin(), ids.end()})}};
+    return result;
+}
+
+Event::MsgNotificationMarkAllReadSend MessageEventHandler::Handle(
+    Event::MsgNotificationMarkAllReadRecv&& /*data*/, std::error_condition& /*errc*/) const {
+    Event::MsgNotificationMarkAllReadSend result;
+    result.resData = {{"updated", service::NotificationInboxStore::Instance().MarkAllRead()}};
+    return result;
+}
+
+Event::MsgNotificationClearSend MessageEventHandler::Handle(Event::MsgNotificationClearRecv&& /*data*/,
+                                                            std::error_condition& errc) const {
+    Event::MsgNotificationClearSend result;
+    if (!service::NotificationInboxStore::Instance().Clear()) {
+        errc = util::ErrorEnum::SysErr;
+        return result;
+    }
+    result.resData = {{"cleared", true}};
+    return result;
+}
+
+Event::MsgNotificationChannelListSend MessageEventHandler::Handle(
+    Event::MsgNotificationChannelListRecv&& /*data*/, std::error_condition& /*errc*/) const {
+    Event::MsgNotificationChannelListSend result;
+    nlohmann::json channels = nlohmann::json::array();
+    for (const auto& channel : service::NotificationInboxStore::Instance().ListChannels()) {
+        channels.push_back(ChannelJson(channel));
+    }
+    result.resData = {{"rows", std::move(channels)}};
+    return result;
+}
+
+Event::MsgNotificationChannelSaveSend MessageEventHandler::Handle(
+    Event::MsgNotificationChannelSaveRecv&& data, std::error_condition& errc) const {
+    Event::MsgNotificationChannelSaveSend result;
+    if (data.name.empty() || data.name.size() > 64 || data.url.empty() || data.url.size() > 1024 ||
+        data.secret.size() > 1024 || data.categories.size() > 32 ||
+        (data.type != "webhook" && data.type != "dingtalk" && data.type != "wecom") ||
+        !util::IsValidHttpUrl(data.url)) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    for (const auto& category : data.categories) {
+        if (category.empty() || category.size() > 32) {
+            errc = util::ErrorEnum::InvalidParam;
+            return result;
+        }
+    }
+    if ((!data.id.empty() && !path::IsSafePathComponent(data.id, 64))) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    service::NotificationChannel channel;
+    channel.id              = data.id.empty() ? util::GenerateUUID() : data.id;
+    channel.name            = data.name;
+    channel.type            = data.type;
+    channel.url             = data.url;
+    if (data.secret.empty() && !data.id.empty()) {
+        for (const auto& existing : service::NotificationInboxStore::Instance().ListChannels()) {
+            if (existing.id == data.id) {
+                channel.secret = existing.secret;
+                break;
+            }
+        }
+    } else {
+        channel.secret = data.secret;
+    }
+    channel.enabled         = data.enabled;
+    channel.categories      = data.categories;
+    channel.minLevel        = std::clamp(data.minLevel, 1, 3);
+    channel.cooldownSeconds = std::clamp(data.cooldownSeconds, 0, 86400);
+    if (!service::NotificationInboxStore::Instance().SaveChannel(channel)) {
+        errc = util::ErrorEnum::SysErr;
+        return result;
+    }
+    for (const auto& saved : service::NotificationInboxStore::Instance().ListChannels()) {
+        if (saved.id == channel.id) {
+            result.resData = ChannelJson(saved);
+            return result;
+        }
+    }
+    result.resData = ChannelJson(channel);
+    return result;
+}
+
+Event::MsgNotificationChannelDeleteSend MessageEventHandler::Handle(
+    Event::MsgNotificationChannelDeleteRecv&& data, std::error_condition& errc) const {
+    Event::MsgNotificationChannelDeleteSend result;
+    if (data.id.empty() || !path::IsSafePathComponent(data.id, 64)) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    if (!service::NotificationInboxStore::Instance().DeleteChannel(data.id)) {
+        errc = util::ErrorEnum::NoSuchId;
+        return result;
+    }
+    result.resData = {{"deleted", true}, {"id", data.id}};
+    return result;
+}
+
+Event::MsgNotificationPolicyListSend MessageEventHandler::Handle(
+    Event::MsgNotificationPolicyListRecv&& /*data*/, std::error_condition& /*errc*/) const {
+    Event::MsgNotificationPolicyListSend result;
+    nlohmann::json policies = nlohmann::json::array();
+    for (const auto& policy : service::NotificationInboxStore::Instance().ListPolicies()) {
+        policies.push_back(PolicyJson(policy));
+    }
+    result.resData = {{"rows", std::move(policies)}};
+    return result;
+}
+
+Event::MsgNotificationPolicySaveSend MessageEventHandler::Handle(Event::MsgNotificationPolicySaveRecv&& data,
+                                                                 std::error_condition& errc) const {
+    Event::MsgNotificationPolicySaveSend result;
+    if (data.taskId.empty() || data.taskId.size() > 128 || data.channelIds.size() > 64) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    for (const auto& id : data.channelIds) {
+        if (id.empty() || !path::IsSafePathComponent(id, 64)) {
+            errc = util::ErrorEnum::InvalidParam;
+            return result;
+        }
+    }
+    service::NotificationPolicy policy;
+    policy.taskId          = data.taskId;
+    policy.enabled         = data.enabled;
+    policy.channelIds      = data.channelIds;
+    policy.minLevel        = std::clamp(data.minLevel, 1, 3);
+    policy.cooldownSeconds = std::clamp(data.cooldownSeconds, 0, 86400);
+    if (!service::NotificationInboxStore::Instance().SavePolicy(policy)) {
+        errc = util::ErrorEnum::SysErr;
+        return result;
+    }
+    result.resData = PolicyJson(policy);
+    return result;
+}
+
+Event::MsgNotificationPolicyDeleteSend MessageEventHandler::Handle(
+    Event::MsgNotificationPolicyDeleteRecv&& data, std::error_condition& errc) const {
+    Event::MsgNotificationPolicyDeleteSend result;
+    if (data.taskId.empty() || data.taskId.size() > 128) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    if (!service::NotificationInboxStore::Instance().DeletePolicy(data.taskId)) {
+        errc = util::ErrorEnum::NoSuchId;
+        return result;
+    }
+    result.resData = {{"deleted", true}, {"taskId", data.taskId}};
+    return result;
+}
+
+Event::MsgNotificationDeliveryPageSend MessageEventHandler::Handle(
+    Event::MsgNotificationDeliveryPageRecv&& data, std::error_condition& errc) const {
+    Event::MsgNotificationDeliveryPageSend result;
+    if (data.pageNum < 1 || data.pageNum > 100000 || data.pageSize < 1 || data.pageSize > 200 ||
+        (!data.status.empty() && data.status != "pending" && data.status != "success" &&
+         data.status != "failed" && data.status != "retrying")) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    auto page = service::NotificationInboxStore::Instance().PageDeliveries(data.pageNum, data.pageSize,
+                                                                           data.channelId, data.status);
+    nlohmann::json rows = nlohmann::json::array();
+    for (const auto& delivery : page.rows) {
+        rows.push_back(DeliveryJson(delivery));
+    }
+    result.resData = {{"total", page.total}, {"counts", page.counts}, {"rows", std::move(rows)}};
+    return result;
+}
+
+Event::MsgNotificationOverviewSend MessageEventHandler::Handle(Event::MsgNotificationOverviewRecv&& data,
+                                                               std::error_condition& errc) const {
+    Event::MsgNotificationOverviewSend result;
+    if (data.days < 1 || data.days > 30) {
+        errc = util::ErrorEnum::InvalidParam;
+        return result;
+    }
+    auto& store   = service::NotificationInboxStore::Instance();
+    auto inbox    = store.Page(1, 1, false);
+    auto channels = store.ListChannels();
+    auto delivery = store.PageDeliveries(1, 1, "", "");
+    auto alarms   = alarm_service_.QueryOverviewStats(data.days);
+    auto daily    = store.DailyStats(data.days);
+    size_t enabled_channels =
+        std::count_if(channels.begin(), channels.end(), [](const auto& channel) { return channel.enabled; });
+
+    std::map<std::string, service::NotificationDailyStats> notification_by_date;
+    for (auto& day : daily) {
+        notification_by_date[day.date] = std::move(day);
+    }
+    nlohmann::json trend = nlohmann::json::array();
+    for (const auto& day : alarms.daily) {
+        const auto found     = notification_by_date.find(day.date);
+        nlohmann::json point = {
+            {"date", day.date},
+            {"alarms", day.total},
+            {"pendingReview", day.pendingReview},
+            {"confirmed", day.confirmed},
+            {"falsePositive", day.falsePositive},
+            {"ignored", day.ignored},
+            {"inbox", 0},
+            {"delivered", 0},
+            {"failed", 0},
+            {"pending", 0},
+            {"retrying", 0},
+        };
+        if (found != notification_by_date.end()) {
+            point["inbox"]     = found->second.inbox;
+            point["delivered"] = found->second.success;
+            point["failed"]    = found->second.failed;
+            point["pending"]   = found->second.pending;
+            point["retrying"]  = found->second.retrying;
+        }
+        trend.push_back(std::move(point));
+    }
+
+    int64_t delivery_success = 0;
+    int64_t delivery_failed  = 0;
+    for (const auto& [status, count] : delivery.counts) {
+        if (status == "success") {
+            delivery_success = count;
+        } else if (status == "failed") {
+            delivery_failed = count;
+        }
+    }
+    const int64_t delivery_finished = delivery_success + delivery_failed;
+    const double delivery_rate =
+        delivery_finished > 0 ? static_cast<double>(delivery_success) * 100.0 / delivery_finished : 0.0;
+    const auto latest = trend.empty() ? nlohmann::json::object() : trend.back();
+
+    result.resData = {
+        {"inbox", {{"total", inbox.total}, {"unread", inbox.unread}}},
+        {"channels", {{"total", channels.size()}, {"enabled", enabled_channels}}},
+        {"policies", {{"total", store.ListPolicies().size()}}},
+        {"deliveries",
+         {{"total", delivery.total}, {"counts", delivery.counts}, {"successRate", delivery_rate}}},
+        {"review",
+         {{"total", alarms.total},
+          {"pending", alarms.pendingReview},
+          {"confirmed", alarms.confirmed},
+          {"falsePositive", alarms.falsePositive},
+          {"ignored", alarms.ignored}}},
+        {"today",
+         {{"alarms", latest.value("alarms", 0)},
+          {"inbox", latest.value("inbox", 0)},
+          {"delivered", latest.value("delivered", 0)},
+          {"failed", latest.value("failed", 0)}}},
+        {"trend", std::move(trend)}};
+    return result;
 }
 
 }  // namespace cosmo

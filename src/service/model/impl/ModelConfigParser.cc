@@ -54,8 +54,14 @@ ParsedModelConfig ModelConfigParser::Parse(const std::string& config_path) {
         } else {
             LOG_WARN("config.json models[0] missing name: {}", config_path);
         }
+        if (first_model.contains("description") && first_model["description"].is_string()) {
+            result.description = first_model["description"].get<std::string>();
+        }
     } else {
         LOG_WARN("config.json missing or empty models array: {}", config_path);
+    }
+    if (result.description.empty() && doc.contains("description") && doc["description"].is_string()) {
+        result.description = doc["description"].get<std::string>();
     }
 
     // Parse model_type

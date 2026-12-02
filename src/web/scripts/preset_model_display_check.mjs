@@ -36,6 +36,20 @@ test('an imported model with the same identifier and original name stays unchang
   })
 })
 
+test('imported and renamed models expose their persisted description for detail, search and cards', () => {
+  const model = {
+    modelCode: 'custom-helmet',
+    modelName: '安全帽检测',
+    description: '检测人员是否佩戴安全帽，适合工地与厂区入口。'
+  }
+  assert.deepEqual(resolvePresetModelDisplay(model), {
+    title: '安全帽检测',
+    subtitle: '',
+    description: model.description,
+    searchText: `安全帽检测 custom-helmet ${model.description}`
+  })
+})
+
 test('source must be explicitly preset, with no inference from name or identifier', () => {
   for (const isExportable of [undefined, null, 0, 'false', '', true]) {
     assert.equal(resolvePresetModelDisplay({ modelCode: '1000001', modelName: 'FaceRGBDetection', isExportable }).title, 'FaceRGBDetection')

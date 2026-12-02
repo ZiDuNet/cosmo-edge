@@ -302,7 +302,6 @@ function updateCapture() {
 
 // 批量导入
 function handleBatchImport() {
-  // TODO: 实现批量导入功能
   const upload = proxy.$refs.batchUpload
   upload.open()
 }
@@ -311,7 +310,6 @@ function updateUploadStatus() {}
 
 // 删除
 function handleDelete(item) {
-  // TODO: 实现删除功能
   if (item.thingsNumber) {
     proxy.$confirm(t('basePic.itemLibHasItems'), t('common.notice'), {
       type: 'warning'
@@ -344,7 +342,6 @@ function handleBatchRemove() {
 
 // 清空
 function handleClear() {
-  // TODO: 实现清空功能
   proxy.$confirm(t('basePic.clearItemConfirm'), t('common.notice'), {
     type: 'warning'
   }).then(() => {
@@ -362,7 +359,6 @@ function handleClear() {
 // 编辑
 function handleEdit(item) {
   personFormRef.value && personFormRef.value.resetFields()
-  // TODO: 实现编辑功能
   faceDialogTitle.value = t('basePic.editItemLib')
   isEditItemLib.value = true
   Object.assign(personFormData, {

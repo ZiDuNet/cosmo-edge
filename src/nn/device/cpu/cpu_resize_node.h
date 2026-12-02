@@ -4,6 +4,8 @@
 
 #include "nn/node/node.h"
 
+struct SwsContext;
+
 namespace cosmo::nn {
 
 /**
@@ -17,7 +19,7 @@ namespace cosmo::nn {
 class CpuResizeNode : public Node {
 public:
     CpuResizeNode();
-    ~CpuResizeNode() override = default;
+    ~CpuResizeNode() override;
 
     void LoadParam(Op* op) override;
     DeviceType GetTopBlobDeviceType() override;
@@ -31,6 +33,9 @@ public:
 private:
     Status ResizeSingle(std::shared_ptr<Blob>& bottom, std::shared_ptr<Blob>& top);
 
+    bool ResizeWithSws(const uint8_t* src, int src_w, int src_h, ImageFormat format, uint8_t* dst,
+                       int dst_w, int dst_h, int dst_stride);
+
     static void BilinearResize(const uint8_t* src, int src_w, int src_h, int src_channels, uint8_t* dst,
                                int dst_w, int dst_h);
 
@@ -38,6 +43,16 @@ private:
     int out_w_   = 0;
     int gravity_ = 0;
     uint8_t pad_ = 114;
+
+    SwsContext* sws_ctx_ = nullptr;
+    int sws_src_w_       = 0;
+    int sws_src_h_       = 0;
+    int sws_dst_w_       = 0;
+    int sws_dst_h_       = 0;
+    ImageFormat sws_fmt_ = ImageFormat::IMAGE_BGR;
+    uint64_t stats_calls_{0};
+    uint64_t stats_frames_{0};
+    uint64_t stats_us_{0};
 };
 
 }  // namespace cosmo::nn

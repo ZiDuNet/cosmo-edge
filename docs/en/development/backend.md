@@ -73,12 +73,47 @@ map entries remain intact; results at different storage locations are not dedupl
 | `COSMO_TARGET_ARCH`             | `aarch64`  | Target architecture: `aarch64` or `x86_64`     |
 | `COSMO_NN_USE_SOPHON_BACKEND`   | `ON`       | Enable Sophon TPU backend                      |
 | `COSMO_NN_USE_CPU_BACKEND`      | `OFF`      | Enable CPU / ONNX Runtime backend              |
+| `COSMO_NN_USE_RKNN_BACKEND`     | `OFF`      | Enable the Rockchip RKNN NPU backend           |
+| `COSMO_NN_USE_CUDA_BACKEND`     | `OFF`      | Enable ORT CUDA/TensorRT providers             |
+| `COSMO_NN_USE_AMD_BACKEND`      | `OFF`      | Enable ORT ROCm/MIGraphX/VitisAI providers     |
+| `COSMO_NN_USE_OPENVINO_BACKEND` | `OFF`      | Enable the OpenVINO CPU/GPU/NPU backend        |
 | `COSMO_ENABLE_OPENH264`         | auto       | Enable OpenH264 (ON when CPU backend selected) |
 | `COSMO_DEV_MODE`                | `OFF`      | Disable watchdog and other production guards   |
 | `COSMO_MODEL_GUARD`             | auto       | Link `libcosmo_model_guard.so` (Sophon default)|
 | `BUILD_TESTS`                   | `OFF`      | Build `cosmo-tests` with Catch2 + gcov         |
 
 `COSMO_NN_USE_SOPHON_BACKEND` and `COSMO_NN_USE_CPU_BACKEND` are mutually exclusive. Selecting CPU auto-enables `COSMO_ENABLE_OPENH264` and disables `COSMO_MODEL_GUARD`.
+
+### Runtime inference backend registry
+
+`src/nn/backend/backend_registry.cc` probes the host at startup and logs the
+`[BackendRegistry]` inventory. The build selects candidate backends; actual
+availability depends on device nodes, the provider DSO and its ELF `DT_NEEDED`
+dependency closure, so "provider present but TensorRT/cuDNN runtime missing"
+is no longer reported as available. A model selects one with `infer_engine`:
+
+| Name | Runtime | Probe |
+| --- | --- | --- |
+| `cpu` | ONNX Runtime CPU | Always available |
+| `cuda` | ONNX Runtime CUDA | NVIDIA device + provider and its cuBLAS/cuDNN/cuFFT/cuRAND dependencies resolve |
+| `tensorrt` | ONNX Runtime TensorRT | NVIDIA device + provider and its `libnvinfer`/`libnvonnxparser`/cuDNN dependencies resolve |
+| `rocm` | ONNX Runtime ROCm | AMD GPU (`/dev/kfd` + render node) + ROCm provider |
+| `migraphx` | ONNX Runtime MIGraphX | AMD GPU + MIGraphX provider |
+| `vitisai` | ONNX Runtime VitisAI | AMD NPU (`/dev/accel/accel0`) + VitisAI provider |
+| `openvino` | OpenVINO | CPU plugin; GPU/NPU need the matching plugin and Intel device |
+| `rknn` | RKNN | `/dev/rknpu` |
+| `bmrt` | Sophon BMRT | `/dev/bmdev-ctl` |
+
+`auto` prefers the first available backend in CUDA, ROCm, MIGraphX, VitisAI,
+OpenVINO order, then the compile-time fallback/CPU. An unavailable explicit
+request logs a warning and falls back instead of preventing startup.
+The warning names the missing object, e.g.
+`unusable: missing libnvinfer.so.10 (needed by libonnxruntime_providers_tensorrt.so)`.
+
+The inventory always contains all nine entries: `compiled=false` means the
+backend is not part of this build, `available=false` means it is compiled but
+unusable on this host. A running instance exposes the same data through
+`POST /gtw/cwai/System/InferenceBackends` for UI hints and remote diagnostics.
 
 ## Service Layer & Dependency Injection
 

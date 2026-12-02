@@ -16,7 +16,7 @@ public:
 
 /**
  * Convert InputNodeInfo raw data_type integer to DataType enum.
- * InputNodeInfo encoding: 0=fp32, 1=fp16, 2=bfp16, 3=int8
+ * InputNodeInfo encoding: 0=fp32, 1=fp16, 2=bfp16, 3=int8, 4=int64
  */
 inline DataType DataTypeFromInputInfo(int raw) {
     switch (raw) {
@@ -26,6 +26,8 @@ inline DataType DataTypeFromInputInfo(int raw) {
             return DATA_TYPE_BFP16;
         case 3:
             return DATA_TYPE_INT8;
+        case 4:
+            return DATA_TYPE_INT64;
         default:
             return DATA_TYPE_FLOAT;
     }

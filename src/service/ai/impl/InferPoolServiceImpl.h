@@ -26,6 +26,8 @@ public:
 
     cosmo::DetectorPoolPtr GetDetectPool(const std::string& alg_code) override;
 
+    void SetPerModelLimit(size_t limit) override;
+
 private:
     std::mutex recognizer_mtx_;
     std::map<std::string, cosmo::RecognizerPoolPtr> recognizer_pools_;

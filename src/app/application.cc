@@ -5,6 +5,8 @@
 #include <malloc.h>
 #include <pthread.h>
 
+#include <dlfcn.h>
+
 #include <atomic>
 #include <cerrno>
 #include <csignal>
@@ -31,6 +33,47 @@
 namespace cosmo::app {
 
 namespace {
+
+    // NVIDIA's CUDA runtime defaults to spin-waiting inside stream
+    // synchronisation when it believes a CPU core is available. With one
+    // inference worker per detector session this burns a full core per session
+    // while the GPU is busy, starving decode and pre-processing on
+    // high-channel deployments. Switch the primary context to blocking sync
+    // before ONNX Runtime creates it. Opt-in via COSMO_CUDA_BLOCKING_SYNC=1.
+    void ConfigureCudaSyncMode() {
+        const char* raw = std::getenv("COSMO_CUDA_BLOCKING_SYNC");
+        if (raw == nullptr || std::string(raw) != "1") {
+            return;
+        }
+        void* lib = dlopen("libcuda.so.1", RTLD_LAZY | RTLD_LOCAL);
+        if (lib == nullptr) {
+            LOG_WARN("{}", "CUDA blocking sync requested but libcuda.so.1 is unavailable");
+            return;
+        }
+        using CuInitFn      = int (*)(unsigned int);
+        using CuDeviceGetFn = int (*)(int*, int);
+        using CuSetFlagsFn  = int (*)(int, unsigned int);
+        auto* cu_init       = reinterpret_cast<CuInitFn>(dlsym(lib, "cuInit"));
+        auto* cu_device_get = reinterpret_cast<CuDeviceGetFn>(dlsym(lib, "cuDeviceGet"));
+        auto* cu_set_flags =
+            reinterpret_cast<CuSetFlagsFn>(dlsym(lib, "cuDevicePrimaryCtxSetFlags"));
+        if (cu_init == nullptr || cu_device_get == nullptr || cu_set_flags == nullptr) {
+            LOG_WARN("{}", "CUDA blocking sync requested but driver symbols are unavailable");
+            return;
+        }
+        if (cu_init(0) != 0) {
+            return;
+        }
+        int device = 0;
+        if (cu_device_get(&device, 0) != 0) {
+            return;
+        }
+        // CU_CTX_SCHED_BLOCKING_SYNC
+        const int rc = cu_set_flags(device, 0x04);
+        LOG_INFO("CUDA primary context blocking-sync flag rc={}", rc);
+        // Intentionally keep libcuda loaded: the driver library must stay
+        // resident for the process lifetime once CUDA is initialised.
+    }
 
     class ShutdownSignalMonitor {
     public:
@@ -189,6 +232,8 @@ int Application::run(const char* base_dir, const runtime::RuntimeOptions& option
         LogInit(app_name_, cosmo::path::GetLogPath(), cosmo::util::GetAbbrVersion());
 
         LOG_INFO("{} Version:{}", cosmo::util::GetProgramDesc(), cosmo::util::GetAbbrVersion());
+
+        ConfigureCudaSyncMode();
 
         if (options.isolated) {
             LOG_WARN("{}", "Isolated runtime: loopback HTTP/WS; host management disabled");

@@ -1,18 +1,85 @@
 <template>
   <div class="ui-admin-page video-access-page">
     <TopBar ref="topBarRef" @init="init" @search="searchList" @reset="resetList" :active="true" />
-    <div class="mv-table-wrap">
+    <div class="camera-workspace">
+      <aside class="camera-groups" :aria-label="t('videoGroups.title')">
+        <div class="groups-head">
+          <span>{{ t('videoGroups.title') }}</span>
+          <div class="groups-actions">
+            <button class="groups-refresh" :title="t('videoGroups.add')" :aria-label="t('videoGroups.add')" @click="addGroup()">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" d="M12 5v14M5 12h14" />
+              </svg>
+            </button>
+            <button class="groups-refresh" :title="t('videoGroups.refresh')" :aria-label="t('videoGroups.refresh')" @click="loadGroups">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M4 4v6h6M20 20v-6h-6M20 8a8 8 0 00-14.9-2M4 16a8 8 0 0014.9 2" />
+              </svg>
+            </button>
+          </div>
+        </div>
+        <button class="group-node is-root" :class="{ active: !pageData.groupId }" @click="selectGroup('')">
+          <span class="group-name">{{ t('videoGroups.all') }}</span>
+          <span class="group-badge">{{ groupStats.total }}</span>
+          <span class="group-status">
+            <i class="dot online"></i>{{ groupStats.online }}
+            <i class="dot offline"></i>{{ groupStats.offline }}
+          </span>
+        </button>
+        <div class="group-list">
+          <div
+            v-for="group in groupFlatList"
+            :key="group.id"
+            class="group-row"
+            :class="{ active: pageData.groupId === group.id }"
+          >
+            <button
+              class="group-node"
+              :style="{ paddingLeft: 8 + group.level * 14 + 'px' }"
+              @click="selectGroup(group.id)"
+            >
+              <span class="group-name" :title="group.name">{{ group.name }}</span>
+              <span class="group-badge">{{ group.total }}</span>
+              <span class="group-status">
+                <i class="dot online"></i>{{ group.online }}
+                <i class="dot offline"></i>{{ group.offline }}
+              </span>
+            </button>
+            <div class="group-row-actions">
+              <button class="group-action" :title="t('videoGroups.addChild')" :aria-label="t('videoGroups.addChild')" @click.stop="addGroup(group)">+</button>
+              <button class="group-action" :title="t('videoGroups.rename')" :aria-label="t('videoGroups.rename')" @click.stop="renameGroup(group)">✎</button>
+              <button class="group-action is-danger" :title="t('videoGroups.delete')" :aria-label="t('videoGroups.delete')" @click.stop="deleteGroup(group)">×</button>
+            </div>
+          </div>
+          <button
+            v-if="unassignedCounts.total"
+            class="group-node is-ungrouped"
+            :class="{ active: pageData.groupId === '__ungrouped__' }"
+            @click="selectGroup('__ungrouped__')"
+          >
+            <span class="group-name">{{ t('videoGroups.ungrouped') }}</span>
+            <span class="group-badge">{{ unassignedCounts.total }}</span>
+            <span class="group-status">
+              <i class="dot online"></i>{{ unassignedCounts.online }}
+              <i class="dot offline"></i>{{ unassignedCounts.offline }}
+            </span>
+          </button>
+        </div>
+      </aside>
+      <div class="mv-table-wrap">
       <div class="taskButton">
         <span></span>
         <div v-if="runMode == 0">
           <el-button id="onboarding-add-channel" size="small" type="primary" @click="addChannelClick">{{ t('action.add') }}</el-button>
           <el-button id="gb28181-access" size="small" type="primary" :title="t('gbAccess.title')" @click="gb28181Dialog.open()" class="ui-secondary-button">GB28181</el-button>
+          <el-button id="guangtie-access" size="small" type="primary" :title="t('guangtie.title')" @click="guangtieDialog.open()" class="ui-secondary-button">{{ t('guangtie.entry') }}</el-button>
           <el-dropdown @command="handleBatchCommand" :disabled="multipleSelection.length == 0">
             <el-button size="small" type="primary" style="margin-left: 8px;" :disabled="multipleSelection.length == 0" class="ui-secondary-button">
               {{ t('action.batchOperation') }}
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item command="moveToGroup">{{ t('videoGroups.moveToGroup') }}</el-dropdown-item>
                 <el-dropdown-item command="deleteChannel">{{ t('action.deleteChannel') }}</el-dropdown-item>
                 <el-dropdown-item command="startTask">{{ t('action.startService') }}</el-dropdown-item>
                 <el-dropdown-item command="stopTask">{{ t('action.stopService') }}</el-dropdown-item>
@@ -54,6 +121,17 @@
               </div>
               <div v-if="cameraStatusReason(scope.row)" class="channel-error">{{ cameraStatusReason(scope.row) }}</div>
               <div class="channel-id" :title="t('field.channelNo') + localeColon + scope.row.videoChannelId">{{ scope.row.videoChannelId }}</div>
+              <div v-if="runtimeStatusFor(scope.row)" class="runtime-chain" :aria-label="t('runtime.title')">
+                <span
+                  v-for="stage in runtimeStageDefinitions"
+                  :key="stage.key"
+                  class="runtime-link"
+                  :class="runtimeStateClass(runtimeStatusFor(scope.row)[stage.key]?.state)"
+                  :title="`${t(stage.labelKey)}${localeColon}${runtimeStageTitle(runtimeStatusFor(scope.row)[stage.key])}`"
+                >
+                  <i aria-hidden="true"></i>{{ t(stage.shortKey) }}
+                </span>
+              </div>
             </div>
           </template>
         </el-table-column>
@@ -108,6 +186,7 @@
                   <template #dropdown>
                     <el-dropdown-menu>
                       <el-dropdown-item :disabled="scope.row.channelStatus == 3 || (scope.row.channelStatus == 0 && ![2, 3].includes(scope.row.channelType))" @click="handleChannelPic(scope.row)">{{ t('action.snapshot') }}</el-dropdown-item>
+                      <el-dropdown-item @click="handleSelfCheck(scope.row)">{{ t('selfCheck.action') }}</el-dropdown-item>
                       <el-dropdown-item v-if="scope.row.channelType == 3 && runMode != 1" @click="handleVideoDownload(scope.row)">{{ t('action.videoDownload') }}</el-dropdown-item>
                       <el-dropdown-item v-if="runMode != 1" divided class="channel-delete-action" @click="handleDeleteChannel(scope.row)">{{ t('action.delete') }}</el-dropdown-item>
                     </el-dropdown-menu>
@@ -126,6 +205,7 @@
       <div class="pagination-container">
         <el-pagination ref="paginationRef" v-model:current-page="pageData.pageNum" v-model:page-size="pageData.pageSize" :page-sizes="[10, 20, 50, 100]" :total="pageData.total" layout="total, sizes, prev, pager, next, jumper" @size-change="handleSizeChange" @current-change="handleCurrentChange" />
       </div>
+      </div>
     </div>
 
     <el-dialog :title="channelDialogTitle" v-model="channelDialogVisible" :width="channelForm.channelType === 7 ? 'min(720px, calc(100vw - 48px))' : '550px'" @close="resetchannelForm" class="ui-admin-dialog ui-scroll-dialog">
@@ -141,11 +221,77 @@
             <el-option label="GB28181" :value="7"></el-option>
             <el-option :label="t('glossary.usbCamera')" :value="6"></el-option>
             <el-option :label="t('glossary.offlineVideo')" :value="3"></el-option>
+            <el-option :label="t('guangtie.entry')" :value="8" disabled></el-option>
           </el-select>
         </el-form-item>
         <el-form-item :label="t('field.channelName') + localeColon" prop="channelName">
           <el-input id="onboarding-channel-name" class="form-item-content" v-model="channelForm.channelName" autocomplete="off" size="small" />
         </el-form-item>
+        <el-form-item
+          v-if="!(channelForm.channelType === 3 && channelDialogMode !== 'edit')"
+          :label="t('videoGroups.title') + localeColon"
+          prop="groupId"
+        >
+          <el-tree-select
+            class="form-item-content"
+            v-model="channelForm.groupId"
+            :data="groupSelectTree"
+            :placeholder="t('videoGroups.selectGroup')"
+            check-strictly
+            clearable
+            :render-after-expand="false"
+            size="small"
+          />
+        </el-form-item>
+        <el-form-item :label="t('field.decoder') + localeColon" prop="decoder">
+          <el-select class="form-item-content" v-model="channelForm.decoder" size="small">
+            <el-option
+              v-for="option in decoderOptions"
+              :key="option.value"
+              :label="option.label"
+              :value="option.value"
+              :disabled="option.disabled"
+            />
+          </el-select>
+          <div v-if="decoderBlockedReason" class="form-item-tip decoder-blocked">
+            {{ decoderBlockedReason }}
+          </div>
+        </el-form-item>
+        <el-form-item :label="t('motionGate.title') + localeColon">
+          <div class="form-item-content motion-gate-summary">
+            <el-switch v-model="channelForm.motionGateEnabled" size="small" />
+            <span class="form-item-tip">{{ t('motionGate.enableHint') }}</span>
+          </div>
+        </el-form-item>
+        <template v-if="channelForm.motionGateEnabled">
+          <el-form-item :label="t('motionGate.mode') + localeColon">
+            <el-select class="form-item-content" v-model="channelForm.motionGateMode" size="small">
+              <el-option :label="t('motionGate.modeHeartbeat')" value="heartbeat" />
+              <el-option :label="t('motionGate.modeMotion')" value="motion" />
+              <el-option :label="t('motionGate.modeAlways')" value="always" />
+            </el-select>
+            <div class="form-item-tip">{{ t('motionGate.modeHint') }}</div>
+          </el-form-item>
+          <div class="motion-gate-grid">
+            <el-form-item :label="t('motionGate.sensitivity') + localeColon">
+              <el-input-number v-model="channelForm.motionGateSensitivity" :min="1" :max="99" :step="1" controls-position="right" size="small" />
+              <div class="form-item-tip">{{ t('motionGate.sensitivityHint') }}</div>
+            </el-form-item>
+            <el-form-item :label="t('motionGate.minArea') + localeColon">
+              <el-input-number v-model="channelForm.motionGateMinAreaPercent" :min="0.01" :max="20" :step="0.05" :precision="2" controls-position="right" size="small" />
+            </el-form-item>
+          </div>
+          <div class="motion-gate-grid">
+            <el-form-item :label="t('motionGate.heartbeat') + localeColon">
+              <el-input-number v-model="channelForm.motionGateHeartbeatSec" :min="0" :max="3600" :step="1" controls-position="right" size="small" />
+              <div class="form-item-tip">{{ t('motionGate.heartbeatHint') }}</div>
+            </el-form-item>
+            <el-form-item :label="t('motionGate.sampleInterval') + localeColon">
+              <el-input-number v-model="channelForm.motionGateSampleInterval" :min="1" :max="30" :step="1" controls-position="right" size="small" />
+            </el-form-item>
+          </div>
+          <div class="form-item-tip motion-gate-footnote">{{ t('motionGate.runtimeHint') }}</div>
+        </template>
         <!-- USB摄像头接入类型 -->
         <template v-if="channelForm.channelType === 6">
           <el-form-item :label="t('field.usbDeviceIndex') + localeColon" prop="usbDeviceIndex">
@@ -165,8 +311,14 @@
         <el-form-item :label="t('gbAccess.channelId') + localeColon" prop="gbDeviceId" v-if="channelForm.channelType === 7">
           <el-input class="form-item-content" v-model.trim="channelForm.gbDeviceId" autocomplete="off" size="small" />
         </el-form-item>
-        <el-form-item :label="t('field.address') + localeColon" prop="url" v-if="channelForm.channelType !== 3 && channelForm.channelType !== 6 && channelForm.channelType !== 7">
+        <el-form-item :label="t('field.address') + localeColon" prop="url" v-if="channelForm.channelType !== 3 && channelForm.channelType !== 6 && channelForm.channelType !== 7 && channelForm.channelType !== 8">
           <el-input class="form-item-content" v-model="channelForm.url" autocomplete="off" size="small" />
+        </el-form-item>
+        <el-form-item v-if="channelForm.channelType === 8">
+          <div class="form-item-content tip-content">
+            <i class="el-icon-info"></i>
+            {{ t('guangtie.editTip') }}
+          </div>
         </el-form-item>
         <!-- 离线视频类型 -->
         <el-form-item :label="t('glossary.uploadVideo') + localeColon" prop="videoFileList" v-if="channelForm.channelType === 3 && channelDialogMode !== 'edit'">
@@ -194,15 +346,59 @@
       </template>
     </el-dialog>
 
+    <el-dialog :title="groupDialogTitle" v-model="groupDialogVisible" width="min(440px, calc(100vw - 48px))" @close="resetGroupForm" class="ui-admin-dialog">
+      <el-form :model="groupForm" ref="groupFormRef" :rules="groupFormRules" label-position="top">
+        <el-form-item :label="t('videoGroups.title')" prop="name">
+          <el-input v-model="groupForm.name" maxlength="64" show-word-limit :placeholder="t('videoGroups.namePlaceholder')" />
+        </el-form-item>
+        <el-form-item :label="t('videoGroups.selectGroup')">
+          <el-tree-select
+            v-model="groupForm.parentId"
+            :data="groupSelectTree"
+            :placeholder="t('videoGroups.selectGroup')"
+            check-strictly
+            clearable
+            :render-after-expand="false"
+            style="width: 100%"
+          />
+        </el-form-item>
+      </el-form>
+      <template #footer>
+        <div class="dialog-footer channel-dialog-footer">
+          <el-button size="small" @click="groupDialogVisible = false">{{ t('action.cancel') }}</el-button>
+          <el-button size="small" type="primary" @click="submitGroupForm">{{ t('action.save') }}</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
+    <el-dialog :title="t('videoGroups.moveToGroup')" v-model="moveDialogVisible" width="min(420px, calc(100vw - 48px))" class="ui-admin-dialog">
+      <el-tree-select
+        v-model="moveTargetGroupId"
+        :data="groupSelectTreeWithUngrouped"
+        :placeholder="t('videoGroups.selectGroup')"
+        check-strictly
+        :render-after-expand="false"
+        style="width: 100%"
+      />
+      <template #footer>
+        <div class="dialog-footer channel-dialog-footer">
+          <el-button size="small" @click="moveDialogVisible = false">{{ t('action.cancel') }}</el-button>
+          <el-button size="small" type="primary" @click="submitMoveGroup">{{ t('action.save') }}</el-button>
+        </div>
+      </template>
+    </el-dialog>
+
     <el-dialog :title="t('glossary.channelPhoto')" v-model="channelPicDialogVisible" center width="740px" class="ui-admin-dialog">
       <div>
         <img ref="image" class="channel-img" :src="channelImgSrc" @error="setDefaultImage">
       </div>
     </el-dialog>
 
-    <chanel-detail-dialog v-model:visible="channelDetailVisible" :detailChannel="channelDetailObj"></chanel-detail-dialog>
+    <chanel-detail-dialog v-model:visible="channelDetailVisible" :detailChannel="channelDetailObj" :runtimeStatus="channelDetailRuntime"></chanel-detail-dialog>
+    <ChannelSelfCheckDialog v-model:visible="selfCheckVisible" :camera="selfCheckCamera" />
     <OnvifDialog ref="onvifDialog" @saved="init" />
     <Gb28181Dialog ref="gb28181Dialog" @saved="init" />
+    <GuangtieDialog ref="guangtieDialog" @saved="init" />
   </div>
 </template>
 <script setup>
@@ -213,10 +409,16 @@ import {
   getCurrentInstance,
   nextTick,
   onMounted,
-  onUnmounted
+  onUnmounted,
+  watch
 } from 'vue'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { cameraStatusReason } from '@/utils/cameraStatus'
+import {
+  runtimeStageDefinitions,
+  runtimeStageTitle,
+  runtimeStateClass
+} from '@/utils/cameraRuntime'
 import {
   uploadFileInChunks,
   UploadPurpose
@@ -224,11 +426,14 @@ import {
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
 import TopBar from './components/algorithmTopBar.vue'
 import chanelDetailDialog from './components/chanelDetailDialog.vue'
+import ChannelSelfCheckDialog from './components/ChannelSelfCheckDialog.vue'
 import defaultImage from '@/assets/CatchPhoto.png'
 import OnvifDialog from './components/OnvifDialog.vue'
 import Gb28181Dialog from './components/Gb28181Dialog.vue'
+import GuangtieDialog from './components/GuangtieDialog.vue'
 const gb28181Dialog = ref()
 const onvifDialog = ref()
+const guangtieDialog = ref()
 
 // Map backend default schedule names → i18n keys
 const SCHEDULE_NAME_MAP = {
@@ -253,10 +458,23 @@ const channelDialogTitle = computed(() =>
 const channelDetailVisible = ref(false)
 const channelPicDialogVisible = ref(false)
 const channelDetailObj = ref({})
+const channelDetailRuntime = ref(null)
+const runtimeById = ref({})
+const selfCheckVisible = ref(false)
+const selfCheckCamera = ref(null)
+let channelDetailTimer = null
 const channelForm = reactive({
   videoChannelId: '',
   channelType: 0,
   channelName: '',
+  groupId: '',
+  decoder: 'auto',
+  motionGateEnabled: false,
+  motionGateMode: 'heartbeat',
+  motionGateSensitivity: 60,
+  motionGateMinAreaPercent: 0.15,
+  motionGateHeartbeatSec: 15,
+  motionGateSampleInterval: 3,
   url: '',
   gbDeviceId: '',
   externalChannelNo: '',
@@ -297,12 +515,164 @@ const channelFormRules = {
   ]
 }
 const tableData = ref([])
-const pageData = reactive({ pageNum: 1, pageSize: 10, total: 0 })
+const pageData = reactive({ pageNum: 1, pageSize: 10, total: 0, groupId: '' })
+const cameraGroups = ref([])
+const unassignedCounts = reactive({ total: 0, online: 0, offline: 0 })
+const groupStats = reactive({ total: 0, online: 0, offline: 0 })
+const groupDialogVisible = ref(false)
+const groupDialogMode = ref('add')
+const groupEditingId = ref('')
+const groupFormRef = ref(null)
+const groupForm = reactive({ name: '', parentId: '' })
+const moveDialogVisible = ref(false)
+const moveTargetGroupId = ref('')
+const groupFormRules = {
+  name: [
+    {
+      required: true,
+      validator: (rule, value, callback) => {
+        const name = String(value || '').trim()
+        if (!name) return callback(new Error(t('videoGroups.nameRequired')))
+        if (name.length > 64) return callback(new Error(t('videoGroups.nameTooLong')))
+        callback()
+      },
+      trigger: 'blur'
+    }
+  ]
+}
+const groupDialogTitle = computed(() =>
+  groupDialogMode.value === 'edit'
+    ? t('videoGroups.rename')
+    : groupForm.parentId
+      ? t('videoGroups.addChild')
+      : t('videoGroups.add')
+)
+const groupChildrenMap = computed(() => {
+  const map = new Map()
+  const ids = new Set(cameraGroups.value.map((group) => group.id))
+  cameraGroups.value.forEach((group) => {
+    const parentId = group.parentId && ids.has(group.parentId) ? group.parentId : ''
+    if (!map.has(parentId)) map.set(parentId, [])
+    map.get(parentId).push(group)
+  })
+  const compare = (a, b) =>
+    Number(a.sortOrder || 0) - Number(b.sortOrder || 0) || String(a.name).localeCompare(String(b.name))
+  for (const list of map.values()) list.sort(compare)
+  return map
+})
+const groupRollup = computed(() => {
+  const result = new Map()
+  const seen = new Set()
+  const visit = (group) => {
+    if (seen.has(group.id)) {
+      return { total: 0, online: 0, offline: 0 }
+    }
+    seen.add(group.id)
+    const counts = {
+      total: Number(group.total || 0),
+      online: Number(group.online || 0),
+      offline: Number(group.offline || 0)
+    }
+    for (const child of groupChildrenMap.value.get(group.id) || []) {
+      const sub = visit(child)
+      counts.total += sub.total
+      counts.online += sub.online
+      counts.offline += sub.offline
+    }
+    result.set(group.id, counts)
+    return counts
+  }
+  for (const root of groupChildrenMap.value.get('') || []) visit(root)
+  return result
+})
+const groupFlatList = computed(() => {
+  const rows = []
+  const seen = new Set()
+  const walk = (parentId, level) => {
+    for (const group of groupChildrenMap.value.get(parentId) || []) {
+      if (seen.has(group.id)) continue
+      seen.add(group.id)
+      const counts = groupRollup.value.get(group.id) || {
+        total: Number(group.total || 0),
+        online: Number(group.online || 0),
+        offline: Number(group.offline || 0)
+      }
+      rows.push({ ...group, ...counts, level })
+      walk(group.id, level + 1)
+    }
+  }
+  walk('', 0)
+  return rows
+})
+const groupSelectTree = computed(() => {
+  const build = (nodes) =>
+    nodes.map((group) => ({
+      value: group.id,
+      label: group.name,
+      children: build(groupChildrenMap.value.get(group.id) || [])
+    }))
+  return build(groupChildrenMap.value.get('') || [])
+})
+const groupSelectTreeWithUngrouped = computed(() => [
+  { value: '__ungrouped__', label: t('videoGroups.ungrouped') },
+  ...groupSelectTree.value
+])
 const formData = reactive({})
 const multipleSelection = ref([])
 const algorithms = ref(JSON.parse(localStorage.getItem('algorithms')))
 const channelImgSrc = ref('')
 const usbCameraList = ref([])
+const decoderCapabilities = ref(null)
+const decoderOptions = computed(() => {
+  const rows = decoderCapabilities.value?.backends || []
+  const capability = rows.reduce((map, item) => {
+    if (item?.mode) map[item.mode] = item
+    return map
+  }, {})
+  const preferred = decoderCapabilities.value?.preferredBackend || ''
+  const preferredLabel = preferred === 'ffmpeg-nvdec'
+    ? 'NVDEC'
+    : preferred === 'ffmpeg-vaapi'
+      ? 'VA-API'
+      : preferred === 'rockchip-mpp-rga'
+        ? 'MPP'
+        : preferred === 'sophon-vpu'
+          ? 'VPU'
+          : preferred === 'ffmpeg-software'
+            ? t('field.decoderSoftware')
+            : ''
+  const options = [
+    {
+      value: 'auto',
+      label: preferredLabel ? `${t('field.decoderAuto')}（${preferredLabel}）` : t('field.decoderAuto'),
+      disabled: false
+    }
+  ]
+  const add = (value, label, fallbackReason) => {
+    const detected = capability[value]
+    const supported = !!detected?.available
+    const reason = detected?.detail || fallbackReason
+    options.push({
+      value,
+      label: supported
+        ? `${label}${detected?.backend ? `（${detected.backend}）` : ''}`
+        : `${label}（${t('common.unavailable')}：${reason}）`,
+      disabled: !supported,
+      reason
+    })
+  }
+  add('software', t('field.decoderSoftware'), 'FFmpeg software decoder was not reported')
+  add('nvdec', t('field.decoderNvdec'), '未检测到可用的 NVDEC/CUDA 解码运行时')
+  add('vaapi', t('field.decoderVaapi'), '未检测到可用的 VA-API 解码运行时')
+  add('mpp', t('field.decoderMpp'), '当前固件未编译 Rockchip MPP 解码器')
+  add('vpu', t('field.decoderVpu'), '当前固件未编译 Sophon VPU 解码器')
+  return options
+})
+
+const decoderBlockedReason = computed(() => {
+  const selected = decoderOptions.value.find((item) => item.value === channelForm.decoder)
+  return selected?.disabled ? selected.label : ''
+})
 
 const channelFormRef = ref(null)
 const tableRef = ref(null)
@@ -342,11 +712,23 @@ const handleResize = () => {
 
 onMounted(() => {
   init()
+  if (proxy.$API.getInferenceBackends) {
+    proxy.$API.getInferenceBackends()
+      .then((res) => {
+        decoderCapabilities.value = res?.resData?.videoDecoder || null
+      })
+      .catch(() => {})
+  }
   window.addEventListener('resize', handleResize)
 })
 
 onUnmounted(() => {
   window.removeEventListener('resize', handleResize)
+  stopChannelDetailRuntimeTimer()
+})
+
+watch(channelDetailVisible, (visible) => {
+  if (!visible) stopChannelDetailRuntimeTimer()
 })
 
 const channelTypeLabel = (value) => {
@@ -361,6 +743,8 @@ const channelTypeLabel = (value) => {
       return t('glossary.usbCamera')
     case 7:
       return 'GB28181'
+    case 8:
+      return t('guangtie.entry')
     case 3:
       return t('glossary.offlineVideo')
     default:
@@ -479,6 +863,7 @@ const submitAddChannel = () => {
           const payload = {
             channelName: channelForm.channelName,
             channelCode: channelForm.externalChannelNo,
+            decoder: channelForm.decoder,
             uploadId: stagedVideo.uploadId
           }
           try {
@@ -552,15 +937,22 @@ const resetchannelForm = () => {
 
 const handleDetailChannel = (row) => {
   channelDetailVisible.value = true
+  channelDetailRuntime.value = runtimeStatusFor(row)
   channelDetailObj.value = {
     videoChannelId: row.videoChannelId,
     channelTypeLabel: channelTypeLabel(row.channelType),
     channelName: row.channelName,
+    decoder: row.decoder || 'auto',
+    decoderBackend: row.decoderBackend || '',
+    motionGateEnabled: !!row.motionGateEnabled,
+    motionGateState: row.motionGateState || 'disabled',
+    motionGateScore: Number(row.motionGateScore || 0),
+    motionGateSkippedFrames: Number(row.motionGateSkippedFrames || 0),
     usbDeviceIndex: row.usbDeviceIndex || '',
     usbResolutionTier: row.usbResolutionTier || '',
     codec: row.codec || '',
     fps: row.fps || '',
-    url: row.url || '',
+    url: row.channelType === 8 ? t('guangtie.managedUrl') : row.url || '',
     externalChannelNo: row.externalChannelNo || '',
     algorithms: (row.taskList || []).map((item) => ({
       name: item.algorithmName,
@@ -579,6 +971,36 @@ const handleDetailChannel = (row) => {
     })),
     channelStatus: row.channelStatus,
     statusReason: row.statusReason
+  }
+  refreshChannelDetailRuntime()
+  stopChannelDetailRuntimeTimer()
+  channelDetailTimer = setInterval(refreshChannelDetailRuntime, 5000)
+}
+
+const handleSelfCheck = (row) => {
+  selfCheckCamera.value = row
+  selfCheckVisible.value = true
+}
+
+const runtimeStatusFor = (row) => runtimeById.value[row?.videoChannelId] || null
+
+const refreshChannelDetailRuntime = () => {
+  const videoChannelId = channelDetailObj.value.videoChannelId
+  if (!videoChannelId) return
+  proxy.$API.getCameraRuntimeStatus({ videoChannelId })
+    .then((res) => {
+      const status = res?.resData?.status
+      if (!status) return
+      channelDetailRuntime.value = status
+      runtimeById.value = { ...runtimeById.value, [videoChannelId]: status }
+    })
+    .catch(() => {})
+}
+
+const stopChannelDetailRuntimeTimer = () => {
+  if (channelDetailTimer) {
+    clearInterval(channelDetailTimer)
+    channelDetailTimer = null
   }
 }
 
@@ -610,6 +1032,14 @@ const handleEditChannel = (row) => {
     videoChannelId: row.videoChannelId,
     channelType: row.channelType,
     channelName: row.channelName,
+    groupId: row.groupId || '',
+    decoder: row.decoder || 'auto',
+    motionGateEnabled: !!row.motionGateEnabled,
+    motionGateMode: row.motionGateMode || 'heartbeat',
+    motionGateSensitivity: Number(row.motionGateSensitivity || 60),
+    motionGateMinAreaPercent: Number(row.motionGateMinAreaPercent ?? 0.15),
+    motionGateHeartbeatSec: Number(row.motionGateHeartbeatSec ?? 15),
+    motionGateSampleInterval: Number(row.motionGateSampleInterval || 3),
     url: row.url,
     gbDeviceId,
     externalChannelNo: row.externalChannelNo,
@@ -655,7 +1085,7 @@ const handleAllocateClick = (row) => {
       resetUrl: proxy.$route.path,
       channelId: row.videoChannelId,
       channelName: row.channelName,
-      joinType: ([0, 2, 6, 7].includes(row.channelType)) ? 0 : -1
+      joinType: ([0, 2, 6, 7, 8].includes(row.channelType)) ? 0 : -1
     }
   })
 }
@@ -688,10 +1118,12 @@ const init = () => {
   multipleSelection.value = []
   const params = {
     channelName: formData.channelName,
+    groupId: pageData.groupId,
     channelStatus: formData.channelStatus,
     pageNum: pageData.pageNum,
     pageSize: pageData.pageSize
   }
+  loadRuntimeStatusPage(params)
   proxy.$API.getChannelList(params).then((res) => {
     if (!res) return
     const { resData } = res
@@ -699,10 +1131,146 @@ const init = () => {
     pageData.total = resData.total
     calculateTableHeight()
   })
+  loadGroups()
+}
+
+const loadRuntimeStatusPage = (params) => {
+  proxy.$API.getCameraRuntimeStatusPage({ ...params })
+    .then((res) => {
+      const rows = res?.resData?.rows || []
+      runtimeById.value = rows.reduce((map, item) => {
+        if (item?.videoChannelId) map[item.videoChannelId] = item
+        return map
+      }, {})
+    })
+    .catch(() => {
+      runtimeById.value = {}
+    })
+}
+
+const loadGroups = () => {
+  proxy.$API.getCameraGroups().then((res) => {
+    if (!res) return
+    const data = res?.resData || {}
+    cameraGroups.value = Array.isArray(data.groups) ? data.groups : []
+    Object.assign(unassignedCounts, { total: 0, online: 0, offline: 0 }, data.unassigned || {})
+    const direct = cameraGroups.value.reduce((sum, group) => {
+      sum.total += Number(group.total || 0)
+      sum.online += Number(group.online || 0)
+      sum.offline += Number(group.offline || 0)
+      return sum
+    }, { total: 0, online: 0, offline: 0 })
+    groupStats.total = direct.total + unassignedCounts.total
+    groupStats.online = direct.online + unassignedCounts.online
+    groupStats.offline = direct.offline + unassignedCounts.offline
+    if (
+      pageData.groupId &&
+      pageData.groupId !== '__ungrouped__' &&
+      !cameraGroups.value.some((group) => group.id === pageData.groupId)
+    ) {
+      pageData.groupId = ''
+      init()
+    }
+  }).catch(() => {})
+}
+
+const resetGroupForm = () => {
+  groupForm.name = ''
+  groupForm.parentId = ''
+  groupFormRef.value && groupFormRef.value.clearValidate?.()
+}
+
+const addGroup = (parent) => {
+  groupDialogMode.value = 'add'
+  groupEditingId.value = ''
+  groupForm.name = ''
+  groupForm.parentId =
+    parent?.id ||
+    (pageData.groupId && pageData.groupId !== '__ungrouped__' ? pageData.groupId : '')
+  groupDialogVisible.value = true
+  nextTick(() => groupFormRef.value && groupFormRef.value.clearValidate?.())
+}
+
+const renameGroup = (group) => {
+  groupDialogMode.value = 'edit'
+  groupEditingId.value = group.id
+  groupForm.name = group.name
+  groupForm.parentId = group.parentId || ''
+  groupDialogVisible.value = true
+  nextTick(() => groupFormRef.value && groupFormRef.value.clearValidate?.())
+}
+
+const submitGroupForm = () => {
+  groupFormRef.value?.validate(async (valid) => {
+    if (!valid) return
+    const payload = {
+      name: groupForm.name.trim(),
+      parentId: groupForm.parentId || ''
+    }
+    try {
+      if (groupDialogMode.value === 'edit') {
+        await proxy.$API.updateCameraGroup({ id: groupEditingId.value, ...payload })
+      } else {
+        await proxy.$API.addCameraGroup(payload)
+      }
+      proxy.$message.success(t('common.operationSucceeded'))
+      groupDialogVisible.value = false
+      resetGroupForm()
+      loadGroups()
+    } catch (_) {
+      // request layer surfaces the server error
+    }
+  })
+}
+
+const deleteGroup = (group) => {
+  proxy.$confirm(t('videoGroups.deleteConfirm'), t('videoGroups.delete'), {
+    confirmButtonText: t('action.delete'),
+    cancelButtonText: t('action.cancel'),
+    type: 'warning'
+  }).then(async () => {
+    await proxy.$API.deleteCameraGroup({ id: group.id, moveContents: true })
+    if (pageData.groupId === group.id) pageData.groupId = ''
+    proxy.$message.success(t('common.operationSucceeded'))
+    loadGroups()
+    init()
+  }).catch(() => {})
+}
+
+const submitMoveGroup = () => {
+  if (!multipleSelection.value.length) {
+    proxy.$message.warning(t('validate.selectChannelWarning'))
+    return
+  }
+  const target = moveTargetGroupId.value === '__ungrouped__' ? '' : moveTargetGroupId.value || ''
+  proxy.$API.assignCameraGroup({
+    cameraIds: multipleSelection.value.map((item) => item.videoChannelId),
+    groupId: target
+  }).then(() => {
+    proxy.$message.success(t('common.operationSucceeded'))
+    moveDialogVisible.value = false
+    multipleSelection.value = []
+    tableRef.value && tableRef.value.clearSelection?.()
+    loadGroups()
+    init()
+  }).catch(() => {})
+}
+
+const selectGroup = (id) => {
+  if (pageData.groupId === id) return
+  pageData.groupId = id
+  pageData.pageNum = 1
+  init()
 }
 
 const handleBatchCommand = (command) => {
   switch (command) {
+    case 'moveToGroup': {
+      moveTargetGroupId.value =
+        pageData.groupId && pageData.groupId !== '__ungrouped__' ? pageData.groupId : ''
+      moveDialogVisible.value = true
+      break
+    }
     case 'deleteChannel': {
       const deleteChannels = multipleSelection.value.map(
         (item) => item.videoChannelId
@@ -794,6 +1362,8 @@ const addChannelClick = () => {
     videoChannelId: '',
     channelType: 0,
     channelName: '',
+    groupId: pageData.groupId && pageData.groupId !== '__ungrouped__' ? pageData.groupId : '',
+    decoder: 'auto',
     url: '',
     gbDeviceId: '',
     externalChannelNo: '',
@@ -862,11 +1432,179 @@ const setDefaultImage = (e) => {
   gap: 12px;
 }
 
-.video-access-page > .mv-table-wrap {
+.camera-workspace {
+  display: flex;
+  gap: 14px;
+  min-height: 0;
+  align-items: stretch;
+}
+
+.camera-groups {
+  flex: none;
+  width: 208px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px;
+  border-radius: 6px;
+  background: var(--bg-white, var(--card-bg, #fff));
+  border: 1px solid var(--border-color, rgba(127, 127, 127, 0.18));
+  max-height: calc(100vh - 210px);
+}
+
+.groups-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 6px 8px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--text-secondary);
+  border-bottom: 1px solid var(--border-color, rgba(127, 127, 127, 0.16));
+}
+
+.groups-refresh {
+  width: 22px;
+  height: 22px;
+  border: 0;
+  background: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+}
+
+.groups-refresh:hover { background: var(--bg-subtle, rgba(127, 127, 127, 0.1)); }
+.groups-refresh svg { width: 14px; height: 14px; }
+.groups-actions { display: flex; align-items: center; gap: 2px; }
+
+.group-list {
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-top: 4px;
+}
+
+.group-row {
+  position: relative;
+  border-radius: 5px;
+}
+
+.group-row:hover { background: var(--bg-subtle, rgba(127, 127, 127, 0.08)); }
+.group-row.active { background: rgba(33, 110, 83, 0.12); }
+.group-row.active .group-node,
+.group-row.active .group-name { color: var(--theme-primary, #216e53); }
+
+.group-row .group-node { padding-right: 58px; }
+.group-row:hover .group-node { background: transparent; }
+
+.group-row-actions {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
+  display: none;
+  align-items: center;
+  gap: 1px;
+}
+
+.group-row:hover .group-row-actions,
+.group-row.active .group-row-actions { display: flex; }
+
+.group-action {
+  width: 18px;
+  height: 18px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.group-action:hover { background: rgba(33, 110, 83, 0.14); color: var(--theme-primary, #216e53); }
+.group-action.is-danger:hover { background: rgba(200, 60, 60, 0.14); color: #b33; }
+
+.group-node.is-ungrouped {
+  margin-top: 4px;
+  border-top: 1px dashed var(--border-color, rgba(127, 127, 127, 0.16));
+  border-radius: 0 0 5px 5px;
+}
+
+.group-node {
+  width: 100%;
+  border: 0;
+  background: none;
+  text-align: left;
+  padding: 7px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'name badge' 'status status';
+  row-gap: 2px;
+  color: var(--text-primary);
+  transition: background 0.14s ease;
+}
+
+.group-node:hover { background: var(--bg-subtle, rgba(127, 127, 127, 0.08)); }
+.group-node.active { background: rgba(33, 110, 83, 0.12); color: var(--theme-primary, #216e53); }
+.group-node.is-root { border-bottom: 1px dashed var(--border-color, rgba(127, 127, 127, 0.16)); border-radius: 5px 5px 0 0; }
+
+.group-name {
+  grid-area: name;
+  font-size: 13px;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-badge {
+  grid-area: badge;
+  font-size: 11px;
+  line-height: 17px;
+  padding: 0 6px;
+  border-radius: 8px;
+  background: var(--bg-subtle, rgba(127, 127, 127, 0.12));
+  color: var(--text-secondary);
+}
+
+.group-status {
+  grid-area: status;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 11px;
+  color: var(--text-secondary);
+}
+
+.group-status .dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  margin-left: 2px;
+}
+
+.group-status .dot:first-child { margin-left: 0; }
+.group-status .dot.online { background: #2f9e6f; }
+.group-status .dot.offline { background: #c0c6cf; margin-left: 8px; }
+
+.camera-workspace > .mv-table-wrap {
   margin: 0;
   padding: 14px;
   border-radius: 6px;
   box-shadow: none;
+  flex: 1;
+  min-width: 0;
 }
 
 .video-access-page :deep(.topBar-wrap) {
@@ -1014,6 +1752,34 @@ const setDefaultImage = (e) => {
   line-height: 18px;
   overflow-wrap: anywhere;
 }
+
+.runtime-chain {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  font-size: 11px;
+  line-height: 16px;
+}
+
+.runtime-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.runtime-link i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.runtime-link.is-ok { color: var(--theme-success, #2f9e6f); }
+.runtime-link.is-warning { color: var(--el-color-warning); }
+.runtime-link.is-error { color: var(--el-color-danger); }
+.runtime-link.is-idle { color: var(--text-secondary); opacity: 0.75; }
 
 .channel-state,
 .video-parameters-meta {
@@ -1235,6 +2001,13 @@ const setDefaultImage = (e) => {
   line-height: 18px;
   color: var(--text-secondary);
 }
+
+.decoder-blocked { color: var(--warning-color); }
+.motion-gate-summary { display: flex; align-items: center; gap: 10px; }
+.motion-gate-summary .form-item-tip { margin: 0; }
+.motion-gate-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; }
+.motion-gate-grid :deep(.el-input-number) { width: 100%; }
+.motion-gate-footnote { margin: -2px 0 12px; line-height: 1.5; }
 
 .el-upload__tip {
   line-height: 18px;

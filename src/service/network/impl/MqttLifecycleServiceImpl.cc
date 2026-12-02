@@ -48,10 +48,6 @@ static constexpr auto kDnsPollInterval            = chrono::milliseconds(50);
 static constexpr int kDnsCancelDrainMaxIterations = 4;
 // Heartbeat failure threshold before reconnect
 static constexpr uint32_t kHeartbeatFailMax = 5;
-// Sync publish ACK timeout (ms) for registration
-static constexpr int k_register_ack_timeout_ms = 5000;
-// Sync publish ACK timeout (ms) for heartbeat
-static constexpr int k_heartbeat_ack_timeout_ms = 2000;
 // Retry interval for registration (seconds)
 static constexpr int k_register_repeat_interval_sec = 10;
 // Heartbeat interval (seconds)
@@ -553,14 +549,17 @@ bool MqttLifecycleServiceImpl::Register() {
     sendmsg.body.dev_type = 2;
 
     pub_msg.payload = nlohmann::json(sendmsg).dump();
-    mqtt::SyncPubResult sync_result;
-    if (mqtt_client_->MQTTClientPublish(pub_msg, k_register_ack_timeout_ms, &sync_result)) {
-        LOG_WARN("Publish [Register] Failed, Payload: [{}]", pub_msg.payload);
+    // Registration is fire-and-forget at the business layer. MQTT QoS 1 already
+    // guarantees broker delivery, but several deployed platforms never publish
+    // a request-id correlated business ACK. Waiting for one marks a healthy
+    // connection as offline forever and prevents heartbeats/commands.
+    if (mqtt_client_->MQTTClientPublish(pub_msg)) {
+        LOG_WARN("Publish [Register] Failed");
         return false;
     }
 
     registered_ = true;
-    LOG_INFO("{}", "[Register] Success");
+    LOG_INFO("{}", "[Register] Sent (QoS1); liveness follows broker connection and heartbeat");
     return true;
 }
 
@@ -596,8 +595,9 @@ bool MqttLifecycleServiceImpl::HeartBeat() {
     sendmsg.body.disk_available    = ret_data.diskAvailable;
 
     pub_msg.payload = nlohmann::json(sendmsg).dump();
-    mqtt::SyncPubResult sync_result;
-    if (mqtt_client_->MQTTClientPublish(pub_msg, k_heartbeat_ack_timeout_ms, &sync_result)) {
+    // Heartbeat uses broker QoS 1 rather than a business ACK for the same
+    // compatibility reason as registration above.
+    if (mqtt_client_->MQTTClientPublish(pub_msg)) {
         heartbeat_failed_count_ += 1;
         if (heartbeat_failed_count_ >= kHeartbeatFailMax) {
             registered_ = false;

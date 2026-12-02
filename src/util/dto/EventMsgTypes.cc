@@ -19,6 +19,7 @@ void to_json(nlohmann::json& j, const MsgConditionEvent& v) {
     j["personCode"]       = v.personCode;
     j["matchLibName"]     = v.matchLibName;
     j["reportStatus"]     = v.reportStatus;
+    j["reviewStatus"]     = v.reviewStatus;
     j["propColor"]        = v.propColor;
     j["propRelatedColor"] = v.propRelatedColor;
     j["propType"]         = v.propType;
@@ -36,6 +37,7 @@ void from_json(const nlohmann::json& j, MsgConditionEvent& v) {
     JSON_OPT(j, v, personCode);
     JSON_OPT(j, v, matchLibName);
     JSON_OPT(j, v, reportStatus);
+    JSON_OPT(j, v, reviewStatus);
     JSON_OPT(j, v, propColor);
     JSON_OPT(j, v, propRelatedColor);
     JSON_OPT(j, v, propType);
@@ -249,6 +251,10 @@ void from_json(const nlohmann::json& j, MsgEventUnit& v) {
     JSON_OPT(j, v, video);
     JSON_OPT(j, v, videostructured);
     JSON_OPT(j, v, reportStatus);
+    JSON_OPT(j, v, reviewStatus);
+    JSON_OPT(j, v, reviewNote);
+    JSON_OPT(j, v, reviewedBy);
+    JSON_OPT(j, v, reviewedAt);
     JSON_OPT(j, v, property);
 }
 
@@ -268,6 +274,10 @@ void to_json(nlohmann::json& j, const MsgEventUnit& v) {
     j["video"]           = v.video;
     j["videostructured"] = v.videostructured;
     j["reportStatus"]    = v.reportStatus;
+    j["reviewStatus"]    = v.reviewStatus;
+    j["reviewNote"]      = v.reviewNote;
+    j["reviewedBy"]      = v.reviewedBy;
+    j["reviewedAt"]      = v.reviewedAt;
     j["property"]        = v.property;
 }
 

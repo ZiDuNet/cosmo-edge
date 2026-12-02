@@ -49,6 +49,12 @@ public:
     bool SetVideoRepeatCount(int repeat_count);
     bool SetVideoFps(float fps);
     bool SetPollChannel(const std::string& channel_id);
+    void SetDecoderMode(const std::string& mode);
+    void SetMotionGateConfig(const MotionGateConfig& config);
+    void SetStreamAdmission(bool enabled);
+    void SetPreviewPriority(bool preview);
+    void RequestStreamYield();
+    [[nodiscard]] MotionGateSnapshot GetMotionGateSnapshot() const;
     [[nodiscard]] std::string GetUrl() const;
 
     // Get codec extradata (avcC/hevcC) for SPS/PPS injection into RTMP viewers.

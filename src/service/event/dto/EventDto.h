@@ -60,6 +60,19 @@ namespace Event {
     void to_json(nlohmann::json& j, const MsgPageSend& v);
     void from_json(const nlohmann::json& j, MsgPageSend& v);
 
+    struct MsgSetReviewRecv : public MsgRecvHead {
+        std::string eventId;
+        int reviewStatus{0};
+        std::string reviewNote;
+        std::string operatorName;
+    };
+    struct MsgSetReviewSend : public MsgSendHead {
+        service::AlarmReviewRecord resData;
+    };
+    void to_json(nlohmann::json& j, const MsgSetReviewRecv& v);
+    void from_json(const nlohmann::json& j, MsgSetReviewRecv& v);
+    void to_json(nlohmann::json& j, const MsgSetReviewSend& v);
+
     struct MsgExportAlarmSend : public MsgSendHead {
         struct ResData {
             std::string fileUrl;

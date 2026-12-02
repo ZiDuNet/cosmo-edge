@@ -24,6 +24,7 @@ struct AlgChannelDataOrig {
 
 struct AlgChannelDataDec {
     VideoFramePtr frame;  // AI processed frame, might be YUV or BGR depending on platform
+    VideoFramePtr inference_frame;  // Optional native/YUV source for zero-copy detector preprocessing.
     media::NativeVideoBufferPtr native_buffer;  // Optional borrowed hardware inference source.
     int64_t reportTimeStamp{0};
 };

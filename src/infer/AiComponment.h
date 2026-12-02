@@ -8,7 +8,14 @@
 #include "util/ErrorCode.h"
 
 namespace cosmo {
+/// Process-wide default backend (env only). Kept for buffer/utility helpers
+/// that run outside a model context.
 cosmo::nn::DeviceType GetDeviceType();
+
+/// Per-model backend selection. Reads optional "infer_engine"/"infer_device"
+/// from the model config, then COSMO_INFER_ENGINE/COSMO_INFER_DEVICE, then
+/// falls back to auto (CUDA -> OpenVINO -> CPU) and finally CPU.
+cosmo::nn::DeviceType GetDeviceType(const std::string& cfg_path);
 
 util::ErrorEnum ConvertImagesToBlobs(const std::vector<VideoFramePtr>& images,
                                      std::vector<std::shared_ptr<cosmo::nn::Blob>>& blobs);

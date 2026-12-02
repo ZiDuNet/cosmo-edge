@@ -10,6 +10,10 @@ const longTimeoutApi = [
   '/gtw/cwai/File/ImportFile',
   '/gtw/cwai/Audio/SetLocalAudioOut',
   '/gtw/cwai/Camera/AddVideo',
+  // Preview creation waits for a cold RTSP handshake plus the first frame.
+  // A 20 s client timeout aborts the request while the backend is still
+  // recovering an expired Guangtie token, leaving an orphaned viewer behind.
+  '/gtw/cwai/LiveStream/RequestLiveStream',
   '/gtw/cwai/atomic/model/uploadTemp',
   '/gtw/cwai/atomic/model/upload',
   '/gtw/cwai/atomic/model/add',
@@ -51,6 +55,14 @@ const clearLoginInfo = () => {
   window.location.hash = '#/boxLogin'
 }
 
+let loginExpiryHandling = false
+const handleLoginExpired = () => {
+  if (loginExpiryHandling) return
+  loginExpiryHandling = true
+  message.error(t('api.loginExpired'))
+  clearLoginInfo()
+}
+
 export const request = params => {
   return new Promise((resolve, reject) => {
     const suppressAuthRedirect = params.suppressAuthRedirect === true
@@ -61,11 +73,11 @@ export const request = params => {
         const apiError = formatActionableApiError(data, translateApiMessage, t)
         const msgCode = apiError.code
         if (resCode === 1) {
+          loginExpiryHandling = false
           resolve(data)
         } else {
           if (msgCode === '10005' && !suppressAuthRedirect) {
-            message.error(t('api.loginExpired'))
-            clearLoginInfo()
+            handleLoginExpired()
           } else if (msgCode !== '10005' && !params.silentError) {
             message.error(apiError.displayMessage)
           }
@@ -78,8 +90,7 @@ export const request = params => {
         const msgCode = normalized.code
         if (status === 401 || msgCode === '10005') {
           if (!suppressAuthRedirect) {
-            message.error(t('api.loginExpired'))
-            clearLoginInfo()
+            handleLoginExpired()
           }
           return reject(err)
         }

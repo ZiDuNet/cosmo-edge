@@ -11,15 +11,16 @@
 #include <fstream>
 #include <set>
 
-#include "SQLiteCpp/SQLiteCpp.h"
+#include "db/SqlDatabase.h"
 
 namespace cosmo::service {
 namespace {
     using Json                      = nlohmann::json;
     namespace fs                    = std::filesystem;
-    constexpr std::int64_t kMaxFile = 5LL * 1024 * 1024 * 1024;
-    constexpr std::int64_t kReserve = 256LL * 1024 * 1024;
-    constexpr std::size_t kChunk    = 1024 * 1024;
+    constexpr std::int64_t kMaxFile   = 5LL * 1024 * 1024 * 1024;
+    constexpr std::int64_t kReserve   = 256LL * 1024 * 1024;
+    constexpr std::size_t kChunk      = 1024 * 1024;
+    constexpr const char* kPgStateKey = "management.state";
 
     void Require(bool condition, const char* code) {
         if (!condition) {
@@ -105,14 +106,34 @@ void ManagementService::Open() {
     fs::create_directories(root_ / "blobs");
     fs::create_directories(root_ / "uploads");
     fs::permissions(root_, fs::perms::owner_all, fs::perm_options::replace);
-    db_ = std::make_unique<SQLite::Database>((root_ / "state.sqlite").string(),
-                                             SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
-    db_->exec("PRAGMA journal_mode=WAL");
-    db_->exec("PRAGMA synchronous=FULL");
-    db_->exec("CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
-    SQLite::Statement read(*db_, "SELECT body FROM journal WHERE id=1");
-    if (read.executeStep()) {
-        state_ = Json::parse(read.getColumn(0).getString());
+
+    if (db::PgRuntime::Instance().Enabled()) {
+        const auto persisted = db::PgRuntime::Instance().LoadConfig(kPgStateKey);
+        if (persisted.has_value()) {
+            state_ = Json::parse(*persisted);
+            Require(state_.at("schema") == 1, "UNSUPPORTED_STATE_VERSION");
+        } else {
+            state_ = {{"schema", 1},
+                      {"incarnation", RandomId()},
+                      {"platform", ""},
+                      {"principal", ""},
+                      {"nextId", 7000000},
+                      {"resources", Json::object()},
+                      {"operations", Json::object()},
+                      {"uploads", Json::object()}};
+            Save();
+            Sync(root_);
+        }
+        return;
+    }
+
+    db_ = db::OpenSqliteDatabase((root_ / "state.sqlite").string(), true);
+    db_->Exec("PRAGMA journal_mode=WAL");
+    db_->Exec("PRAGMA synchronous=FULL");
+    db_->Exec("CREATE TABLE IF NOT EXISTS journal(id INTEGER PRIMARY KEY CHECK(id=1), body TEXT NOT NULL)");
+    const auto persisted = db_->Query("SELECT body FROM journal WHERE id=1");
+    if (!persisted.empty() && !persisted.front().values.empty()) {
+        state_ = Json::parse(db::SqlValueToString(persisted.front().values.front()));
         Require(state_.at("schema") == 1, "UNSUPPORTED_STATE_VERSION");
     } else {
         state_ = {{"schema", 1},
@@ -129,9 +150,14 @@ void ManagementService::Open() {
 }
 
 void ManagementService::Save() {
-    SQLite::Statement write(*db_, "INSERT OR REPLACE INTO journal(id,body) VALUES(1,?)");
-    write.bind(1, state_.dump());
-    write.exec();
+    if (db::PgRuntime::Instance().Enabled()) {
+        db::PgRuntime::Instance().SaveConfig(kPgStateKey, state_.dump());
+        return;
+    }
+
+    db_->Execute(
+        "INSERT INTO journal(id,body) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET body=excluded.body",
+        {int64_t{1}, state_.dump()});
 }
 
 void ManagementService::CheckOwner(const std::string& principal, const std::string& platform) {

@@ -88,14 +88,12 @@
       <path d="m2.5 16 3-4 2 2 3-1M11 12h4m-2-2 2 2-2 2M18 5h-1v14h1M22 5h1v14h-1M19.5 8h1M19.5 12h1M19.5 16h1" />
     </g>
     <g v-else-if="kind === 'keypoints'">
-      <circle cx="12" cy="4" r="2" />
-      <circle cx="12" cy="9" r="1" />
-      <circle cx="6" cy="12" r="1" />
-      <circle cx="18" cy="12" r="1" />
-      <circle cx="12" cy="15" r="1" />
-      <circle cx="7" cy="21" r="1" />
-      <circle cx="17" cy="21" r="1" />
-      <path d="M12 6v2M11 9.5l-4 2M13 9.5l4 2M12 10v4M11.5 16l-4 4M12.5 16l4 4" />
+      <path d="M5 6h14v12H5z" stroke-dasharray="2 2" />
+      <circle cx="5" cy="6" r="1.6" />
+      <circle cx="19" cy="6" r="1.6" />
+      <circle cx="19" cy="18" r="1.6" />
+      <circle cx="5" cy="18" r="1.6" />
+      <circle cx="12" cy="12" r="1.2" />
     </g>
     <g v-else-if="kind === 'ocr'">
       <path d="M7 3H3v4M17 3h4v4M21 17v4h-4M7 21H3v-4M6 17l4-10 4 10M7.5 14h5M17 8h1M17 12h1M17 16h1" />

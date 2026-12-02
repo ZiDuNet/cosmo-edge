@@ -65,8 +65,15 @@ util::ErrorEnum PPictureMatch::HandPic(AlgDataPtr data) {
     for (auto& target : data->chanDataDetect.detRet->targets) {
         if (target.bFilter)
             continue;
-        if (target.feature.feature.empty())
-            return util::ErrorEnum::FlowDataInvalid;
+        const auto target_id = target.targetId.empty() ? std::string{"?"} : target.targetId;
+        if (target.feature.feature.empty()) {
+            LOG_WARN("{}[{}] {} feature is empty, skip comparison for target {}",
+                     GetFlowActionId(), target_id, body_ ? "body" : "face", target_id);
+            data->pictureDecisions[target.targetId]                = "unknown";
+            data->pictureRules[GetFlowActionId()][target.targetId] = "unknown";
+            data->bHaveLogic                                       = true;
+            continue;
+        }
         bool matched = false;
         if (body_) {
             matched = service::ServiceRegistry::Instance().Get<service::IBodyLibService>().BodyCompare(
@@ -80,6 +87,12 @@ util::ErrorEnum PPictureMatch::HandPic(AlgDataPtr data) {
         target.bLogicResult = known && (invert_ ? !matched : matched);
         data->bHaveLogic    = true;
         const auto decision = !known ? "unknown" : (target.bLogicResult ? "matched" : "not_matched");
+        LOG_INFO(
+            "{}[{}] {} compare target={} libraries={} setPicCount={} score={} cosine={} threshold={} "
+            "matched={} name={} decision={}",
+            GetFlowActionId(), target_id, body_ ? "body" : "face", target_id, libraries_.size(),
+            target.matchInfo.setPicCount, target.matchInfo.match_degree, target.matchInfo.similarity, threshold_,
+            target.matchInfo.matched, target.matchInfo.name, decision);
         data->pictureDecisions[target.targetId]                = decision;
         data->pictureRules[GetFlowActionId()][target.targetId] = decision;
     }

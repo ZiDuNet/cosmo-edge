@@ -13,6 +13,8 @@
 #include <vector>
 
 #include "nlohmann/json.hpp"
+#include "service/detail/ServiceRegistry.h"
+#include "service/model/ICloudModelService.h"
 #include "service/model/impl/ModelConfigParser.h"
 #include "util/DateTimeFormat.h"
 #include "util/JsonStructUtil.h"
@@ -49,6 +51,7 @@ void ModelServiceImpl::QueryModels(const std::string& modelName, const std::stri
             model.modelCode = cfg.algorithm_code;
             model.id        = cfg.algorithm_code;
             model.modelName = cfg.model_name;
+            model.description = cfg.description;
             model.modelType = cfg.model_type;
 
             // I/O shapes
@@ -103,6 +106,46 @@ void ModelServiceImpl::QueryModels(const std::string& modelName, const std::stri
 
         if (ec) {
             LOG_WARN("Failed to iterate models directory: {}", models_dir);
+        }
+    }
+
+    if (ServiceRegistry::Instance().Has<ICloudModelService>()) {
+        for (const auto& cloud : ServiceRegistry::Instance().Get<ICloudModelService>().ListModels()) {
+            if (!modelName.empty() && cloud.atomic_name.find(modelName) == std::string::npos &&
+                cloud.atomic_code.find(modelName) == std::string::npos)
+                continue;
+            if (!modelCode.empty() && cloud.atomic_code != modelCode)
+                continue;
+            if (seenModelCodes.count(cloud.atomic_code))
+                continue;
+            seenModelCodes.insert(cloud.atomic_code);
+
+            cosmo::Model::MsgModel model;
+            model.id             = cloud.atomic_code;
+            model.modelCode      = cloud.atomic_code;
+            model.modelName      = cloud.atomic_name;
+            model.modelType      = cloud.model_type;
+            model.description    = cloud.description;
+            model.version        = "Cloud";
+            model.gpuCode        = "cloud";
+            model.source         = "cloud";
+            model.providerId     = cloud.provider_ref;
+            model.providerName   = cloud.provider_name;
+            model.remoteModel    = cloud.remote_model;
+            model.cloudStatus    = cloud.status;
+            model.cloudLatencyMs = cloud.latency_ms;
+            model.hasApiKey      = true;
+            model.enabled        = cloud.enabled;
+            model.isExportable   = true;
+            model.inputCount     = 1;
+            model.inputDim       = "image";
+            model.outputCount    = 1;
+            model.outputDim      = "json";
+            if (cloud.updated_at > 0) {
+                auto date = cosmo::util::DateTime(static_cast<std::time_t>(cloud.updated_at / 1000));
+                model.updateTime = date.Date().ToYMD() + " " + date.Time().ToHMS();
+            }
+            all_models.push_back(std::move(model));
         }
     }
 
@@ -181,6 +224,7 @@ std::vector<cosmo::Model::MsgAtomicModel> ModelServiceImpl::QueryAtomicModels(co
             cosmo::Model::MsgAtomicModel model;
             model.atomicCode       = cfg.algorithm_code;
             model.atomicName       = cfg.model_name;
+            model.modelType        = cfg.model_type;
             model.inputSizes       = cfg.input_sizes.sizes;
             model.defaultInputSize = cfg.input_sizes.default_size;
 
@@ -267,6 +311,41 @@ std::vector<cosmo::Model::MsgAtomicModel> ModelServiceImpl::QueryAtomicModels(co
         }
         if (ec)
             LOG_WARN("Error iterating models directory: {}", models_dir);
+    }
+
+    if (ServiceRegistry::Instance().Has<ICloudModelService>()) {
+        for (const auto& cloud : ServiceRegistry::Instance().Get<ICloudModelService>().ListModels()) {
+            if (seenModelCodes.count(cloud.atomic_code))
+                continue;
+            if (!modelName.empty() && cloud.atomic_name.find(modelName) == std::string::npos &&
+                cloud.atomic_code.find(modelName) == std::string::npos)
+                continue;
+            if (!modelType.empty()) {
+                auto wanted = modelType;
+                auto actual = cloud.model_type;
+                std::transform(wanted.begin(), wanted.end(), wanted.begin(),
+                               [](unsigned char c) { return std::tolower(c); });
+                std::transform(actual.begin(), actual.end(), actual.begin(),
+                               [](unsigned char c) { return std::tolower(c); });
+                if (wanted != actual)
+                    continue;
+            }
+            seenModelCodes.insert(cloud.atomic_code);
+            cosmo::Model::MsgAtomicModel model;
+            model.atomicCode     = cloud.atomic_code;
+            model.atomicName     = cloud.atomic_name;
+            model.modelType      = cloud.model_type;
+            model.source         = "cloud";
+            model.providerId     = cloud.provider_ref;
+            model.providerName   = cloud.provider_name;
+            model.remoteModel    = cloud.remote_model;
+            model.cloudStatus    = cloud.status;
+            model.cloudLatencyMs = cloud.latency_ms;
+            model.multiImage     = cloud.multi_image;
+            model.maxImages      = cloud.max_images;
+            model.enabled        = cloud.enabled;
+            result.push_back(std::move(model));
+        }
     }
 
     LOG_INFO("Model scan complete: scanned={}, valid={}, filtered={}, modelType={}", scanned_count,

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "nn/node/concat_node.h"
+#include "nn/node/dfine_decode_node.h"
 #include "nn/node/dino_decode_node.h"
 #include "nn/node/identity_node.h"
 #include "nn/node/input_node.h"

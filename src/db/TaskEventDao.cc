@@ -4,6 +4,10 @@
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
+#include <algorithm>
+#include <ctime>
+#include <map>
+
 #include "db/ConditionBuilder.h"
 #include "db/RowFieldReader.h"
 #include "db/ScopedDbSavepoint.h"
@@ -13,6 +17,53 @@
 #include "util/UuidUtil.h"
 
 namespace cosmo::db {
+namespace {
+
+    struct LocalDateWindow {
+        int64_t start_ms{0};
+        std::vector<std::string> dates;
+    };
+
+    LocalDateWindow MakeLocalDateWindow(int days) {
+        days           = std::clamp(days, 1, 30);
+        const auto now = std::time(nullptr);
+        std::tm local{};
+#if defined(_WIN32)
+        localtime_s(&local, &now);
+#else
+        localtime_r(&now, &local);
+#endif
+        local.tm_hour   = 0;
+        local.tm_min    = 0;
+        local.tm_sec    = 0;
+        local.tm_isdst  = -1;
+        const int today = local.tm_mday;
+        LocalDateWindow window;
+        window.dates.reserve(static_cast<size_t>(days));
+        for (int offset = days - 1; offset >= 0; --offset) {
+            std::tm day                 = local;
+            day.tm_mday                 = today - offset;
+            day.tm_isdst                = -1;
+            const std::time_t timestamp = std::mktime(&day);
+            char text[16]{};
+            if (timestamp != static_cast<std::time_t>(-1)) {
+                if (offset == days - 1) {
+                    window.start_ms = static_cast<int64_t>(timestamp) * 1000;
+                }
+                std::tm normalized{};
+#if defined(_WIN32)
+                localtime_s(&normalized, &timestamp);
+#else
+                localtime_r(&timestamp, &normalized);
+#endif
+                std::strftime(text, sizeof(text), "%Y-%m-%d", &normalized);
+            }
+            window.dates.emplace_back(text);
+        }
+        return window;
+    }
+
+}  // namespace
 
 TaskEventDao::TaskEventDao(SQLite::Database& db) : DaoBase(db) {}
 
@@ -58,7 +109,11 @@ void TaskEventDao::CreateTable() {
             "propColor              text,"     // Target color (e.g. vehicle color)
             "propRelatedColor       text,"     // Related target color (e.g. plate color)
             "propType               text,"     // Target type (e.g. vehicle type)
-            "propDirection          text)");   // Target direction (e.g. vehicle direction)
+            "propDirection          text,"     // Target direction (e.g. vehicle direction)
+            "review_status          integer default 0,"
+            "review_note            text,"
+            "reviewed_by            text,"
+            "reviewed_at            integer default 0)");
 
     Db().exec(create_sql);
 
@@ -94,7 +149,24 @@ void TaskEventDao::CreateTable() {
     if (!IsColumnExist(all_columns, "targets")) {
         AddColumnToTable(table_name_, "targets", ColumnType::TEXT);
     }
+    if (!IsColumnExist(all_columns, "review_status")) {
+        AddColumnToTable(table_name_, "review_status", ColumnType::INTEGER);
+        Db().exec("update t_commonEvent set review_status=0 where review_status is null");
+    }
+    if (!IsColumnExist(all_columns, "review_note")) {
+        AddColumnToTable(table_name_, "review_note", ColumnType::TEXT);
+    }
+    if (!IsColumnExist(all_columns, "reviewed_by")) {
+        AddColumnToTable(table_name_, "reviewed_by", ColumnType::TEXT);
+    }
+    if (!IsColumnExist(all_columns, "reviewed_at")) {
+        AddColumnToTable(table_name_, "reviewed_at", ColumnType::INTEGER);
+        Db().exec("update t_commonEvent set reviewed_at=0 where reviewed_at is null");
+    }
     VisualAuditDao(Db()).CreateTable();
+    Db().exec(
+        "create index if not exists idx_commonEvent_camera_time "
+        "on t_commonEvent(camera_id, create_time desc)");
 }
 
 // Task event record query (parameterized)
@@ -119,6 +191,9 @@ TaskEventsResult TaskEventDao::Query(const QueryTaskEventCondition& condition, i
     if (condition.report_status != -1) {
         cb.AddEqual("isreported", condition.report_status);
     }
+    if (condition.review_status != -1) {
+        cb.AddEqual("coalesce(review_status,0)", condition.review_status);
+    }
 
     // Base SELECT
     std::string base_sql;
@@ -130,7 +205,9 @@ TaskEventsResult TaskEventDao::Query(const QueryTaskEventCondition& condition, i
             " camera_outid,camera_name,area_id,area_name,disk_id,isreported,"
             " target_id,pic_url,fullpic_url, originepic_url, extraFiles, property, targets, libPersionName, "
             "libPersionNumber, libFacesID, video_flag, x,"
-            " y, width, height, eventFrame, propStr, propColor, propRelatedColor, propType, propDirection"
+            " y, width, height, eventFrame, propStr, propColor, propRelatedColor, propType, propDirection,"
+            " coalesce(review_status,0), coalesce(review_note,''), coalesce(reviewed_by,''), "
+            "coalesce(reviewed_at,0)"
             " from ")
         .append(table_name_);
 
@@ -192,10 +269,106 @@ TaskEventsResult TaskEventDao::Query(const QueryTaskEventCondition& condition, i
         row.SetValue(event_data.prop_related_color);
         row.SetValue(event_data.prop_type);
         row.SetValue(event_data.prop_direction);
+        row.SetValue(event_data.review_status);
+        row.SetValue(event_data.review_note);
+        row.SetValue(event_data.reviewed_by);
+        row.SetValue(event_data.reviewed_at);
 
         result.behavior_list.push_back(std::move(event_data));
     }
 
+    return result;
+}
+
+std::vector<LatestTaskEventData> TaskEventDao::QueryLatestByCameraIds(
+    const std::vector<std::string>& camera_ids) const {
+    std::vector<LatestTaskEventData> result;
+    if (camera_ids.empty()) {
+        return result;
+    }
+
+    std::string sql =
+        "select e.rec_id, e.camera_id, e.create_time, e.category, e.algorithm_code "
+        "from t_commonEvent e where e.camera_id in (";
+    for (size_t i = 0; i < camera_ids.size(); ++i) {
+        if (i != 0) {
+            sql.push_back(',');
+        }
+        sql.push_back('?');
+    }
+    sql.append(
+        ") and e.rec_id = ("
+        "select e2.rec_id from t_commonEvent e2 "
+        "where e2.camera_id = e.camera_id "
+        "order by e2.create_time desc, e2.rec_id desc limit 1)");
+
+    SQLite::Statement query(Db(), sql);
+    for (size_t i = 0; i < camera_ids.size(); ++i) {
+        query.bind(static_cast<int>(i + 1), camera_ids[i]);
+    }
+    while (query.executeStep()) {
+        LatestTaskEventData item;
+        item.event_id       = query.getColumn(0).getText();
+        item.camera_id      = query.getColumn(1).getText();
+        item.timestamp      = query.getColumn(2).getInt64();
+        item.category       = query.getColumn(3).getText();
+        item.algorithm_code = query.getColumn(4).getText();
+        result.push_back(std::move(item));
+    }
+    return result;
+}
+
+TaskEventOverviewStats TaskEventDao::QueryOverviewStats(int days) const {
+    TaskEventOverviewStats result;
+    const auto window = MakeLocalDateWindow(days);
+
+    SQLite::Statement totals(Db(),
+                             "SELECT COUNT(*),"
+                             "COALESCE(SUM(CASE WHEN COALESCE(review_status,0)=0 THEN 1 ELSE 0 END),0),"
+                             "COALESCE(SUM(CASE WHEN review_status=1 THEN 1 ELSE 0 END),0),"
+                             "COALESCE(SUM(CASE WHEN review_status=2 THEN 1 ELSE 0 END),0),"
+                             "COALESCE(SUM(CASE WHEN review_status=3 THEN 1 ELSE 0 END),0) "
+                             "FROM t_commonEvent");
+    if (totals.executeStep()) {
+        result.total          = totals.getColumn(0).getInt64();
+        result.pending_review = totals.getColumn(1).getInt64();
+        result.confirmed      = totals.getColumn(2).getInt64();
+        result.false_positive = totals.getColumn(3).getInt64();
+        result.ignored        = totals.getColumn(4).getInt64();
+    }
+
+    std::map<std::string, TaskEventDailyStats> by_date;
+    SQLite::Statement daily(Db(),
+                            "SELECT date(create_time/1000,'unixepoch','localtime'),COUNT(*),"
+                            "COALESCE(SUM(CASE WHEN COALESCE(review_status,0)=0 THEN 1 ELSE 0 END),0),"
+                            "COALESCE(SUM(CASE WHEN review_status=1 THEN 1 ELSE 0 END),0),"
+                            "COALESCE(SUM(CASE WHEN review_status=2 THEN 1 ELSE 0 END),0),"
+                            "COALESCE(SUM(CASE WHEN review_status=3 THEN 1 ELSE 0 END),0) "
+                            "FROM t_commonEvent WHERE create_time>=? "
+                            "GROUP BY date(create_time/1000,'unixepoch','localtime') ORDER BY 1");
+    daily.bind(1, window.start_ms);
+    while (daily.executeStep()) {
+        TaskEventDailyStats item;
+        item.date           = daily.getColumn(0).getText();
+        item.total          = daily.getColumn(1).getInt64();
+        item.pending_review = daily.getColumn(2).getInt64();
+        item.confirmed      = daily.getColumn(3).getInt64();
+        item.false_positive = daily.getColumn(4).getInt64();
+        item.ignored        = daily.getColumn(5).getInt64();
+        by_date[item.date]  = std::move(item);
+    }
+
+    result.daily.reserve(window.dates.size());
+    for (const auto& date : window.dates) {
+        auto found = by_date.find(date);
+        if (found == by_date.end()) {
+            TaskEventDailyStats empty;
+            empty.date = date;
+            result.daily.push_back(std::move(empty));
+        } else {
+            result.daily.push_back(std::move(found->second));
+        }
+    }
     return result;
 }
 
@@ -266,6 +439,20 @@ bool TaskEventDao::UpdateRecordReportStatus(const std::string& rec_id, bool repo
     SQLite::Statement stmt(Db(), "UPDATE " + table_name_ + " SET isreported=? WHERE rec_id=?");
     stmt.bind(1, reported ? 1 : 0);
     stmt.bind(2, rec_id);
+    return stmt.exec() > 0;
+}
+
+bool TaskEventDao::UpdateRecordReview(const std::string& rec_id, int review_status,
+                                      const std::string& review_note, const std::string& reviewed_by,
+                                      int64_t reviewed_at) {
+    SQLite::Statement stmt(Db(), "UPDATE " + table_name_ +
+                                     " SET review_status=?, review_note=?, reviewed_by=?, reviewed_at=? "
+                                     "WHERE rec_id=?");
+    stmt.bind(1, review_status);
+    stmt.bind(2, review_note);
+    stmt.bind(3, reviewed_by);
+    stmt.bind(4, reviewed_at);
+    stmt.bind(5, rec_id);
     return stmt.exec() > 0;
 }
 

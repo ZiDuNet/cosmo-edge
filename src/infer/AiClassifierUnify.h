@@ -3,6 +3,8 @@
 #pragma once
 
 #include <memory>
+#include <mutex>
+#include <string>
 
 #include "infer/AiCommon.h"
 #include "infer/AiComponment.h"
@@ -18,6 +20,14 @@ public:
 
     AiClassifierUnify(const AiClassifierUnify&)            = delete;
     AiClassifierUnify& operator=(const AiClassifierUnify&) = delete;
+
+    /// Return a process-wide shared classifier instance for the given model.
+    /// Replicas are bounded per model and each replica serializes its own
+    /// inference calls. This keeps one session per model replica instead of
+    /// one session per channel/task binding.
+    static std::shared_ptr<AiClassifierUnify> AcquireShared(const std::string& atomic_code,
+                                                            const std::string& json_path,
+                                                            const std::string& model_path);
 
     util::ErrorEnum Init();
 
@@ -67,6 +77,7 @@ private:
     std::string cfg_path_;
     std::string model_path_;
     std::unique_ptr<cosmo::nn::DefaultComponent> classifier_;
+    std::mutex run_mtx_;
 };
 
 using AiClassifierUnifyPtr = std::shared_ptr<AiClassifierUnify>;

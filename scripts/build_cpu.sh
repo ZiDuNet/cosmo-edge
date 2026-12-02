@@ -31,7 +31,7 @@ if [ ! -d "${RESOURCE_DIR}" ]; then
     exit 1
 fi
 
-BUILD_DIR=${PROJECT_ROOT_PATH}/build_cpu
+BUILD_DIR="${COSMO_BUILD_DIR:-${PROJECT_ROOT_PATH}/build_cpu}"
 INSTALL_DIR=${BUILD_DIR}/install
 BUILD_JOBS="${COSMO_BUILD_JOBS:-$(nproc)}"
 
@@ -77,7 +77,16 @@ fi
 cd ${BUILD_DIR}
 
 echo "Dev mode: ${DEV_MODE}"
-echo "Backend: CPU (ONNX Runtime)"
+ORT_ROOT="${PROJECT_ROOT_PATH}/3rd/onnxruntime-linux-x64-1.26.0"
+ORT_BACKEND_FLAGS=()
+if [ -f "${PROJECT_ROOT_PATH}/3rd/onnxruntime-gpu-1.26.0/lib/libonnxruntime.so" ]; then
+    ORT_ROOT="${PROJECT_ROOT_PATH}/3rd/onnxruntime-gpu-1.26.0"
+    ORT_BACKEND_FLAGS+=("-DCOSMO_NN_USE_CUDA_BACKEND=ON")
+fi
+if [ -f "${PROJECT_ROOT_PATH}/3rd/openvino/runtime/lib/intel64/libopenvino.so" ]; then
+    ORT_BACKEND_FLAGS+=("-DCOSMO_NN_USE_OPENVINO_BACKEND=ON")
+fi
+echo "Backend: CPU/host ONNX Runtime (${ORT_ROOT}) ${ORT_BACKEND_FLAGS[*]}"
 echo "Resource dir: ${RESOURCE_DIR}"
 echo "Parallel build jobs: ${BUILD_JOBS}"
 echo "Requires: pkg-config and openh264 development package (for x86 realtime OSD H264 encoding)"
@@ -88,19 +97,21 @@ cmake   -DCMAKE_BUILD_TYPE=Release \
         -DCOSMO_TARGET_ARCH=x86_64 \
         -DCOSMO_NN_USE_SOPHON_BACKEND=OFF \
         -DCOSMO_NN_USE_CPU_BACKEND=ON \
+        -DCOSMO_ORT_ROOT_DIR="${ORT_ROOT}" \
+        "${ORT_BACKEND_FLAGS[@]}" \
         -DCOSMO_MEDIA_USE_SOPHON_BACKEND=OFF \
         -DCOSMO_MEDIA_USE_CPU_BACKEND=ON \
         -DBUILD_TESTS=OFF \
         -DCOSMO_DEV_MODE=${DEV_MODE} \
         -DRESOURCE_DIR="${RESOURCE_DIR}" \
-        ..
+        "${PROJECT_ROOT_PATH}"
 
 
 
 # Symlink compile_commands.json to project root for IDE and static analysis tools
 ln -sf "${BUILD_DIR}/compile_commands.json" "${PROJECT_ROOT_PATH}/compile_commands.json" 2>/dev/null || true
 
-echo "Building Cosmo (CPU backend) ..."
+echo "Building Cosmo (CPU/host backend with optional CUDA/OpenVINO) ..."
 cmake --build . --target install -j"${BUILD_JOBS}"
 
 echo "Packaging..."

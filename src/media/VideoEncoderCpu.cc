@@ -2,6 +2,7 @@
 
 #include "media/VideoEncoderCpu.h"
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <string_view>
@@ -261,6 +262,21 @@ namespace media {
         auto* src      = static_cast<uint8_t*>(data);
         size_t y_size  = width_ * height_;
         size_t uv_size = y_size / 4;
+
+        if (!chroma_logged_) {
+            chroma_logged_ = true;
+            const auto* u = src + y_size;
+            const auto* v = src + y_size + uv_size;
+            uint8_t u_min = 255, u_max = 0, v_min = 255, v_max = 0;
+            for (size_t i = 0; i < uv_size; ++i) {
+                u_min = std::min(u_min, u[i]);
+                u_max = std::max(u_max, u[i]);
+                v_min = std::min(v_min, v[i]);
+                v_max = std::max(v_max, v[i]);
+            }
+            LOG_INFO("CPU encoder chroma input {}x{} U:[{},{}] V:[{},{}] firstU:{} firstV:{}", width_,
+                     height_, u_min, u_max, v_min, v_max, u[0], v[0]);
+        }
 
         // Copy Y plane
         for (size_t row = 0; row < height_; ++row) {

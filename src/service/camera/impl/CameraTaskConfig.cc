@@ -9,6 +9,7 @@
 #include "flow/channel/AlgChannel.h"
 #include "service/algorithm/IAlgorithmQuery.h"
 #include "service/camera/impl/CameraServiceImpl.h"
+#include "service/camera/StreamSlotManager.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelQuery.h"
 #include "service/system/IConfigReadService.h"
@@ -138,9 +139,8 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
                                [&](const CameraTaskPtr& cfg) { return cfg->algorithm_code_ == algorithmId; });
         if (it != camera->tasks_.end()) {
             if (!(*it)->task_ || !(*it)->task_->IsReady()) {
-                LOG_WARN("[{}/{}] SaveOrUpdate skipped because task unit is not ready", cameraId,
+                LOG_WARN("[{}/{}] SaveOrUpdate will retry rebuilding an unavailable task unit", cameraId,
                          algorithmId);
-                return util::ErrorEnum::TaskCreateFailed;
             }
             if (!enable && (*it)->is_enabled_.load(std::memory_order_acquire)) {
                 return util::ErrorEnum::InvalidParam;
@@ -166,6 +166,14 @@ util::ErrorEnum CameraServiceImpl::SaveTask(const std::string& cameraId, const s
                                [&](const CameraTaskPtr& cfg) { return cfg->algorithm_code_ == algorithmId; });
         if (it != camera->tasks_.end()) {
             task     = *it;
+            if (!task->task_ || !task->task_->IsReady()) {
+                auto rebuild_ret = MakeCameraTask(camera, task);
+                if (util::ErrorEnum::Success != rebuild_ret) {
+                    LOG_WARN("[{}/{}] SaveOrUpdate rebuild failed:{}", cameraId, algorithmId,
+                             static_cast<uint32_t>(rebuild_ret));
+                    return rebuild_ret;
+                }
+            }
             auto ret = task->task_->SetChannelParams(params);
             if (util::ErrorEnum::Success != ret) {
                 return ret;
@@ -413,6 +421,14 @@ util::ErrorEnum CameraServiceImpl::SetTaskEnabled(const std::string& cameraId, c
         auto it = std::find_if(camera->tasks_.begin(), camera->tasks_.end(),
                                [&](const CameraTaskPtr& cfg) { return cfg->algorithm_code_ == algorithmId; });
         if (it != camera->tasks_.end()) {
+            if (enable && (!(*it)->task_ || !(*it)->task_->IsReady())) {
+                auto rebuild_ret = MakeCameraTask(camera, *it);
+                if (util::ErrorEnum::Success != rebuild_ret) {
+                    LOG_WARN("[{}/{}] SwitchTask rebuild failed:{}", cameraId, algorithmId,
+                             static_cast<uint32_t>(rebuild_ret));
+                    return rebuild_ret;
+                }
+            }
             if ((*it)->is_enabled_ != enable) {
                 (*it)->is_enabled_ = enable;
                 if (!SaveCameraTaskList(camera)) {
@@ -478,6 +494,14 @@ util::ErrorEnum CameraServiceImpl::AcquirePreviewChannel(const std::string& came
         return util::ErrorEnum::Success;
     }
 
+    auto channel =
+        ServiceRegistry::Instance().Get<ITaskChannel>().GetChannelInst(camera->videoChannelId);
+    if (channel) {
+        // Interactive preview outranks background analysis.  If the active
+        // set is full, the demux manager will pre-empt the least recently used
+        // analysis session and wake this channel's reconnect wait.
+        channel->SetPreviewPriority(true);
+    }
     auto& lifecycle = ServiceRegistry::Instance().Get<ITaskLifecycle>();
     if (lifecycle.TaskIsStart(camera->channel_task_)) {
         return util::ErrorEnum::Success;
@@ -486,6 +510,9 @@ util::ErrorEnum CameraServiceImpl::AcquirePreviewChannel(const std::string& came
     LOG_INFO("[{}] Auto-starting ChannelTask for live preview", cameraId);
     if (!lifecycle.TaskStart(cameraId, camera->channel_task_)) {
         camera->preview_lease_count_.fetch_sub(1, std::memory_order_acq_rel);
+        if (channel) {
+            channel->SetPreviewPriority(false);
+        }
         LOG_WARN("[{}] Failed to auto-start ChannelTask for live preview", cameraId);
         return util::ErrorEnum::DemuxNoData;
     }
@@ -515,6 +542,10 @@ void CameraServiceImpl::ReleasePreviewChannel(const std::string& cameraId) {
         return;
     }
 
+    if (auto channel =
+            ServiceRegistry::Instance().Get<ITaskChannel>().GetChannelInst(camera->videoChannelId)) {
+        channel->SetPreviewPriority(false);
+    }
     // UpdateChannelState reads the count again, so a concurrent acquire cannot
     // have its channel stopped by this final release.
     UpdateChannelState(camera);
@@ -593,12 +624,18 @@ util::ErrorEnum CameraServiceImpl::DeleteTask(const std::string& cameraId, const
                              [&](const CameraTaskPtr& cfg) { return cfg->algorithm_code_ == algorithmId; });
             if (it == camera->tasks_.end()) {
                 LOG_INFO("[{}/{}] Not Exist", cameraId, algorithmId);
+                // A task that failed to materialize during startup is removed from
+                // the in-memory list but can still be present in taskList.json.
+                // Persist the current list so deleting the stale entry is durable.
+                if (!SaveCameraTaskList(camera, /*allow_empty=*/true)) {
+                    return util::ErrorEnum::SysErr;
+                }
                 return util::ErrorEnum::TaskNotExist;
             }
             const auto retained = *it;
             const auto index    = std::distance(camera->tasks_.begin(), it);
             camera->tasks_.erase(it);
-            if (!SaveCameraTaskList(camera)) {
+            if (!SaveCameraTaskList(camera, /*allow_empty=*/true)) {
                 camera->tasks_.insert(camera->tasks_.begin() + index, retained);
                 return util::ErrorEnum::SysErr;
             }
@@ -778,6 +815,7 @@ void CameraServiceImpl::RebuildAlgorithmForReload(const CameraEntityPtr& camera,
                                                   const std::string& algorithmCode) {
     CameraTaskPtr taskToRebuild   = nullptr;
     CameraTaskUnitPtr oldTaskUnit = nullptr;
+    bool matched                  = false;
     {
         std::lock_guard<std::shared_mutex> lock(camera->task_mtx_);
         for (auto& task : camera->tasks_) {
@@ -790,9 +828,12 @@ void CameraServiceImpl::RebuildAlgorithmForReload(const CameraEntityPtr& camera,
                 ServiceRegistry::Instance().Get<IAlgorithmQuery>().GetAlgorithmName(task->algorithm_code_);
             taskToRebuild = task;
             oldTaskUnit   = std::move(task->task_);
+            matched       = true;
             break;
         }
-        SaveCameraTaskList(camera);
+        if (matched) {
+            SaveCameraTaskList(camera);
+        }
     }
 
     if (!taskToRebuild) {

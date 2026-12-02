@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cfloat>
+#include <cmath>
 #include <cstdio>
 #include <iterator>
 #include <limits>
@@ -957,11 +958,15 @@ Status NetUtils::WarpAffine(std::shared_ptr<Blob> blob,
     RETURN_ON_FAIL(GetImageSize(in_desc.dims, in_desc.data_format, in_size));
     RETURN_ON_FAIL(GetImageSize(out_desc.dims, out_desc.data_format, out_size));
 
+    const float margin_x = std::max(0.0f, x_scale) * out_size.width;
+    const float margin_y = std::max(0.0f, y_scale) * out_size.height;
+    const float left     = margin_x;
+    const float top      = margin_y;
+    const float right    = std::max(left, out_size.width - 1.0f - margin_x);
+    const float bottom   = std::max(top, out_size.height - 1.0f - margin_y);
+    // Keep the same TL/TR/BR/BL order as src_points, otherwise the crop is mirrored.
     std::vector<std::pair<float, float>> dst_points = {
-        {x_scale * out_size.width, y_scale * out_size.height},
-        {x_scale * out_size.width, out_size.height * (1 - y_scale)},
-        {out_size.width * (1 - x_scale), out_size.height * (1 - y_scale)},
-        {out_size.width * (1 - x_scale), y_scale * out_size.height}};
+        {left, top}, {right, top}, {right, bottom}, {left, bottom}};
 
     std::vector<float> matrix, invert;
     CalculateWarpAffineMatrix(src_points, dst_points, matrix);
@@ -1064,6 +1069,80 @@ Status NetUtils::WarpAffine(std::shared_ptr<Blob> blob,
     bm_image_destroy(&bgr_packed_image);
 #endif
     bm_dev_free(pbmhandle);
+#else
+    const int in_w  = in_size.width;
+    const int in_h  = in_size.height;
+    const int out_w = out_size.width;
+    const int out_h = out_size.height;
+    if (in_w <= 0 || in_h <= 0 || out_w <= 0 || out_h <= 0)
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "invalid warp affine image size");
+
+    const bool in_rgb  = ImageFormatIsRGB(in_desc.image_format);
+    const bool in_bgr  = ImageFormatIsBGR(in_desc.image_format);
+    const bool out_rgb = ImageFormatIsRGB(out_desc.image_format);
+    const bool out_bgr = ImageFormatIsBGR(out_desc.image_format);
+    if ((!in_rgb && !in_bgr) || (!out_rgb && !out_bgr))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "software warp affine requires packed RGB/BGR");
+
+    const int in_channels  = ImageFormatChannels(in_desc.image_format);
+    const int out_channels = ImageFormatChannels(out_desc.image_format);
+    if ((in_channels != 3 && in_channels != 4) || (out_channels != 3 && out_channels != 4))
+        return Status(COSMO_NN_ERR_INVALID_INPUT, "software warp affine requires 3/4 channels");
+    if (!in_handle.base || !out_handle.base)
+        return Status(COSMO_NN_ERR_PARAM, "warp affine host memory is null");
+
+    const bool in_nhwc  = in_desc.data_format == DATA_FORMAT_NHWC;
+    const bool out_nhwc = out_desc.data_format == DATA_FORMAT_NHWC;
+    const auto* src     = static_cast<const uint8_t*>(in_handle.base);
+    auto* dst           = static_cast<uint8_t*>(out_handle.base);
+
+    const float m0 = invert.at(0), m1 = invert.at(1), m2 = invert.at(2);
+    const float m3 = invert.at(3), m4 = invert.at(4), m5 = invert.at(5);
+    const int max_x = in_w - 1;
+    const int max_y = in_h - 1;
+    const bool swap_rb = (in_rgb != out_rgb);
+
+    for (int y = 0; y < out_h; ++y) {
+        for (int x = 0; x < out_w; ++x) {
+            const float src_x = m0 * x + m1 * y + m2;
+            const float src_y = m3 * x + m4 * y + m5;
+            if (!std::isfinite(src_x) || !std::isfinite(src_y))
+                continue;
+
+            const float cx = std::min(std::max(src_x, 0.0f), static_cast<float>(max_x));
+            const float cy = std::min(std::max(src_y, 0.0f), static_cast<float>(max_y));
+            const int x0   = static_cast<int>(cx);
+            const int y0   = static_cast<int>(cy);
+            const int x1   = std::min(x0 + 1, max_x);
+            const int y1   = std::min(y0 + 1, max_y);
+            const float dx = cx - x0;
+            const float dy = cy - y0;
+
+            const auto sample = [&](int px, int py, int c) -> float {
+                const size_t pixel  = in_nhwc ? (static_cast<size_t>(py) * in_w + px)
+                                              : (static_cast<size_t>(c) * in_w * in_h + py * in_w + px);
+                const size_t offset = in_nhwc ? pixel * in_channels + c : pixel;
+                return src[offset];
+            };
+
+            for (int c = 0; c < out_channels; ++c) {
+                const int src_c = (c < in_channels) ? ((swap_rb && (c == 0 || c == 2)) ? (2 - c) : c)
+                                                    : 0;
+                const float top_value =
+                    sample(x0, y0, src_c) * (1.0f - dx) + sample(x1, y0, src_c) * dx;
+                const float bottom_value =
+                    sample(x0, y1, src_c) * (1.0f - dx) + sample(x1, y1, src_c) * dx;
+                const float value = top_value * (1.0f - dy) + bottom_value * dy;
+                const int rounded = static_cast<int>(value + 0.5f);
+                const uint8_t clamped = static_cast<uint8_t>(std::min(255, std::max(0, rounded)));
+
+                const size_t pixel  = out_nhwc ? (static_cast<size_t>(y) * out_w + x)
+                                               : (static_cast<size_t>(c) * out_w * out_h + y * out_w + x);
+                const size_t offset = out_nhwc ? pixel * out_channels + c : pixel;
+                dst[offset]         = clamped;
+            }
+        }
+    }
 #endif
 
     return Status{COSMO_NN_OK};

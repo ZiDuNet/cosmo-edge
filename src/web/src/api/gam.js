@@ -163,4 +163,31 @@ export default {
       data
     })
   },
+  // 广铁平台区域树
+  guangtieRegions: data => {
+    return request({
+      url: '/gtw/cwai/Camera/GuangtieRegions',
+      method: 'post',
+      data,
+      timeout: 30000
+    })
+  },
+  // 广铁平台摄像头清单
+  guangtieCameras: data => {
+    return request({
+      url: '/gtw/cwai/Camera/GuangtieCameras',
+      method: 'post',
+      data,
+      timeout: 30000
+    })
+  },
+  // 批量导入广铁摄像头
+  guangtieImport: data => {
+    return request({
+      url: '/gtw/cwai/Camera/GuangtieImport',
+      method: 'post',
+      data,
+      timeout: 60000
+    })
+  },
 }

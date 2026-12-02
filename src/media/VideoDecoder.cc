@@ -3,6 +3,7 @@
 #include "media/VideoDecoder.h"
 
 #include <algorithm>
+#include <cctype>
 #include <iomanip>
 #include <sstream>
 
@@ -12,6 +13,78 @@ static constexpr const char* kTag = "[DECODER] ";
 
 namespace cosmo {
 namespace media {
+
+    VideoDecoderMode ParseVideoDecoderMode(const std::string& mode, bool* valid) {
+        std::string value;
+        value.reserve(mode.size());
+        for (const char ch : mode) {
+            if (!std::isspace(static_cast<unsigned char>(ch))) {
+                value.push_back(static_cast<char>(std::tolower(static_cast<unsigned char>(ch))));
+            }
+        }
+        if (value.empty() || value == "auto") {
+            if (valid) {
+                *valid = true;
+            }
+            return VideoDecoderMode::kAuto;
+        }
+        if (value == "software") {
+            if (valid) {
+                *valid = true;
+            }
+            return VideoDecoderMode::kSoftware;
+        }
+        if (value == "nvdec") {
+            if (valid) {
+                *valid = true;
+            }
+            return VideoDecoderMode::kNvdec;
+        }
+        if (value == "vaapi") {
+            if (valid) {
+                *valid = true;
+            }
+            return VideoDecoderMode::kVaapi;
+        }
+        if (value == "mpp") {
+            if (valid) {
+                *valid = true;
+            }
+            return VideoDecoderMode::kMpp;
+        }
+        if (value == "vpu") {
+            if (valid) {
+                *valid = true;
+            }
+            return VideoDecoderMode::kVpu;
+        }
+        if (valid) {
+            *valid = false;
+        }
+        return VideoDecoderMode::kAuto;
+    }
+
+    const char* VideoDecoderModeName(VideoDecoderMode mode) {
+        switch (mode) {
+            case VideoDecoderMode::kAuto:
+                return "auto";
+            case VideoDecoderMode::kSoftware:
+                return "software";
+            case VideoDecoderMode::kNvdec:
+                return "nvdec";
+            case VideoDecoderMode::kVaapi:
+                return "vaapi";
+            case VideoDecoderMode::kMpp:
+                return "mpp";
+            case VideoDecoderMode::kVpu:
+                return "vpu";
+        }
+        return "auto";
+    }
+
+    std::string NormalizeVideoDecoderMode(const std::string& mode, bool* valid) {
+        return VideoDecoderModeName(ParseVideoDecoderMode(mode, valid));
+    }
 
     DecodedVideoFrame::DecodedVideoFrame(VideoFramePtr frame) : frame_(std::move(frame)) {
         if (frame_) {
@@ -95,6 +168,26 @@ namespace media {
     }
 
     VideoDecoder::~VideoDecoder() {}
+
+    std::unique_ptr<VideoDecoder> VideoDecoder::Create(size_t name, void* media_handle,
+                                                       const std::string& mode) {
+        bool valid = true;
+        const auto parsed = ParseVideoDecoderMode(mode, &valid);
+        if (!valid) {
+            LOG_WARN("{} unknown decoder mode '{}'; falling back to auto", kTag, mode);
+        }
+        return Create(name, media_handle, parsed);
+    }
+
+    void VideoDecoder::SetBackendName(const std::string& backend) {
+        std::lock_guard<std::mutex> lock(backend_name_mtx_);
+        backend_name_ = backend;
+    }
+
+    std::string VideoDecoder::GetBackendName() const {
+        std::lock_guard<std::mutex> lock(backend_name_mtx_);
+        return backend_name_;
+    }
 
     void VideoDecoder::SetCodecType(VideoCodecType type, int valWidth, int valHeight) {
         codec_type_ = type;

@@ -536,21 +536,27 @@ util::ErrorEnum CameraTaskUnit::SetChannelParams(const MsgTaskConfig& params) {
     const auto previousModifySign = modify_sign_;
     const auto paramChangeCount   = MergeChannelParamsLocked(params.params);
 
-    LOG_INFO("[{}_{}] Set Area Size From {} To {}", channel_id_, algorithm_code_, conf_area_.areas.size(),
-             params.areas.size());
-    conf_area_.areas         = params.areas;
-    conf_area_.shieldedAreas = params.shieldedAreas;
-    conf_area_.sign += 1;
-    modify_sign_ += 1;
-    if (!SaveArea()) {
-        conf_param_  = previousParam;
-        conf_area_   = previousArea;
-        modify_sign_ = previousModifySign;
+    // ModifyParam is also used for a parameter-only patch. An omitted/empty
+    // area list from such a request must not erase regions that were drawn
+    // with ModifyArea. Clearing regions is an explicit ModifyArea operation.
+    const bool updateAreas = !params.areas.empty() || !params.shieldedAreas.empty();
+    if (updateAreas) {
+        LOG_INFO("[{}_{}] Set Area Size From {} To {}", channel_id_, algorithm_code_,
+                 conf_area_.areas.size(), params.areas.size());
+        conf_area_.areas         = params.areas;
+        conf_area_.shieldedAreas = params.shieldedAreas;
+        conf_area_.sign += 1;
+        modify_sign_ += 1;
         if (!SaveArea()) {
-            LOG_ERRO("[{}/{}] Failed to restore area config after channel update failure", channel_id_,
-                     algorithm_code_);
+            conf_param_  = previousParam;
+            conf_area_   = previousArea;
+            modify_sign_ = previousModifySign;
+            if (!SaveArea()) {
+                LOG_ERRO("[{}/{}] Failed to restore area config after channel update failure", channel_id_,
+                         algorithm_code_);
+            }
+            return util::ErrorEnum::FileOpenFailed;
         }
-        return util::ErrorEnum::FileOpenFailed;
     }
 
     if (paramChangeCount > 0) {
@@ -559,9 +565,9 @@ util::ErrorEnum CameraTaskUnit::SetChannelParams(const MsgTaskConfig& params) {
         modify_sign_ += 1;
         if (!SaveParam()) {
             conf_param_              = previousParam;
-            conf_area_               = previousArea;
             modify_sign_             = previousModifySign;
-            const bool areaRestored  = SaveArea();
+            conf_area_               = previousArea;
+            const bool areaRestored  = updateAreas ? SaveArea() : true;
             const bool paramRestored = SaveParam();
             if (!areaRestored || !paramRestored) {
                 LOG_ERRO("[{}/{}] Failed to fully restore persisted config after channel update failure",

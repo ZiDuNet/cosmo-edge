@@ -1,5 +1,8 @@
 #pragma once
 
+#include <sys/types.h>
+
+#include <mutex>
 #include <vector>
 
 #include "media/Color.h"
@@ -93,6 +96,12 @@ namespace media {
         IOsdTextRenderer& osd_service_;
 
         /// Current frame for session-based OSD operations (BeginOSD..EndOSD)
+        /// The service instance is shared by every preview viewer, so the whole
+        /// session must be exclusive: otherwise a second channel's BeginOSD
+        /// overwrites osd_frame_ and one channel renders onto the other's frame
+        /// (torn/ghosted video, and a data race on the pixel buffer).
+        std::recursive_mutex osd_session_mtx_;
+        std::unique_lock<std::recursive_mutex> osd_session_lock_{osd_session_mtx_, std::defer_lock};
         VideoFramePtr osd_frame_{nullptr};
     };
 

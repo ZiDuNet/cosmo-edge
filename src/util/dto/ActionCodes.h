@@ -86,6 +86,12 @@ inline constexpr std::string_view BATaskFaceAlarm_Name = "行为类的人脸比�
 inline constexpr std::string_view BATaskCollect_Code = "BA_10000";
 inline constexpr std::string_view BATaskCollect_Name = "采集";
 
+inline constexpr std::string_view BATaskPatrolOutput_Code = "BA_00011";
+inline constexpr std::string_view BATaskPatrolOutput_Name = "巡检结果输出";
+
+inline constexpr std::string_view BATaskSampleCollect_Code = "BA_00012";
+inline constexpr std::string_view BATaskSampleCollect_Name = "样本采集输出";
+
 inline constexpr std::string_view BAAreaAlarm_Code = "BA_00005";
 inline constexpr std::string_view BAAreaAlarm_Name = "区域判断";
 

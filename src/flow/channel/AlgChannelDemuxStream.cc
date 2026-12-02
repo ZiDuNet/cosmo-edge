@@ -2,6 +2,11 @@
 // Split from AlgChannelDemux.cc to reduce file size (DEBT-007).
 
 #include "flow/channel/AlgChannelDemux.h"
+
+#include <algorithm>
+#include <random>
+
+#include "service/camera/StreamSlotManager.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/event/IEventNotifier.h"
 #include "service/onvif/IOnvifService.h"
@@ -17,6 +22,10 @@
 static constexpr const char* kTag = "ChannelDemux ";
 namespace chrono                  = std::chrono;
 namespace cosmo {
+
+namespace {
+    constexpr int64_t kDataActiveTimeoutMs = 3000;
+}  // namespace
 
 void AlgChannelDemux::NotifyOnInfo() {
     if (!service::ServiceRegistry::Instance().Get<service::IConfigReadService>().IsNetworkModel()) {
@@ -153,6 +162,8 @@ bool AlgChannelDemux::GetAttr(MsgCameraAttr& attr) {
     }
     attr.dataStatus    = static_cast<int>(status_.status);
     attr.repeatPending = is_need_repeat_.load();
+    attr.reconnectCount  = reconnect_count_.load();
+    attr.lastFrameTimeMs = last_frame_ts_ms_.load();
     return true;
 }
 
@@ -170,8 +181,8 @@ bool AlgChannelDemux::IsDataActive() const {
 
     // Frame sequence unchanged.
     auto now = util::GetMillisecondsFromSteadyClock();
-    // Same sequence for >500ms; no data.
-    if (now - check_active_ts_ > 500) {
+    // Same sequence for longer than the liveness window; no data.
+    if (now - check_active_ts_ > kDataActiveTimeoutMs) {
         action_status_ = util::ErrorEnum::DemuxNoData;
         return false;
     }
@@ -182,6 +193,32 @@ bool AlgChannelDemux::IsDataActive() const {
 void AlgChannelDemux::run() {
     bool streamOpened = false;
     while (is_running_.load() && !util::ProcessShutdown::Requested()) {
+        // A preview may preempt this analysis session at any frame boundary.
+        // Release the upstream slot before looking at the stream again.
+        if (slot_held_ &&
+            (yield_requested_.exchange(false, std::memory_order_acq_rel) ||
+             service::camera::StreamSlotManager::Instance().ShouldYield(channel_id_))) {
+            LOG_INFO("{}:{} Yield upstream slot to a preview", kTag, channel_id_);
+            CloseStream();
+            streamOpened = false;
+            SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxInit);
+            action_status_ = util::ErrorEnum::ActionReady;
+            continue;
+        }
+        const bool recoverable_status =
+            status_.status == service::camera::AlgDemuxStatus::AlgDemuxOpenFailed ||
+            status_.status == service::camera::AlgDemuxStatus::AlgDemuxOpenUnauthorized ||
+            status_.status == service::camera::AlgDemuxStatus::AlgDemuxReadFailed ||
+            status_.status == service::camera::AlgDemuxStatus::AlgDemuxInvalidUrl;
+
+        // A read failure closes the demuxer but leaves the loop flag set. Close
+        // explicitly before the retry path so we never keep polling a dead
+        // stream handle.
+        if (streamOpened && recoverable_status) {
+            CloseStream();
+            streamOpened = false;
+        }
+
         if (streamOpened && url_.rfind("onvif://", 0) == 0 &&
             service::ServiceRegistry::Instance().Get<service::IOnvifService>().Revision(url_) !=
                 onvif_revision_)
@@ -206,20 +243,84 @@ void AlgChannelDemux::run() {
         }
 
         if (!streamOpened) {
+            if (stream_admission_ && !AcquireStreamSlot()) {
+                SetStatusInfo(service::camera::AlgDemuxStatus::AlgDemuxInit);
+                action_status_ = util::ErrorEnum::ActionReady;
+                int wait_ms    = service::camera::StreamSlotManager::Instance().RetryDelayMs(channel_id_);
+                if (preview_priority_.load(std::memory_order_acquire)) {
+                    wait_ms = std::min(wait_ms, 500);
+                }
+                wait_ms = std::clamp(wait_ms, 250, 5000);
+                for (int waited = 0; waited < wait_ms && is_running_.load() &&
+                                    !util::ProcessShutdown::Requested();
+                     waited += 100) {
+                    if (retry_now_.exchange(false, std::memory_order_acq_rel)) {
+                        break;
+                    }
+                    std::this_thread::sleep_for(std::chrono::milliseconds(
+                        std::min(100, wait_ms - waited)));
+                }
+                continue;
+            }
+            // A freshly renewed URL should not sit behind a long exponential
+            // backoff that was earned by the previous expired token.
+            if (is_url_changed_) {
+                retry_delay_ms_    = 0;
+                open_failed_count_ = 0;
+            }
             streamOpened = OpenStream();
             if (!streamOpened) {
-                // Keep the retry rate but observe shutdown promptly.
-                for (int wait = 0; wait < 20 && is_running_.load() && !util::ProcessShutdown::Requested();
-                     ++wait)
-                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-                if (0 == open_failed_count_ % 600) {
-                    LOG_INFO("{}:{} OpenStream:{} Failed, Status:{} FailedCount:{}", kTag, channel_id_, url_,
-                             StatusString(status_.status), open_failed_count_);
+                if (stream_admission_) {
+                    // Only a generic open failure is ambiguous enough to treat
+                    // as platform pressure. Bad URLs, expired credentials and
+                    // read failures belong to this single source.
+                    const bool platform_error =
+                        status_.status == service::camera::AlgDemuxStatus::AlgDemuxOpenFailed;
+                    service::camera::StreamSlotManager::Instance().ReportOpenFailure(channel_id_,
+                                                                                    platform_error);
+                    ReleaseStreamSlot();
                 }
-                open_failed_count_ += 1;
+                ++open_failed_count_;
+                ++reconnect_count_;
+                if (stream_admission_) {
+                    retry_delay_ms_ =
+                        service::camera::StreamSlotManager::Instance().RetryDelayMs(channel_id_);
+                    if (preview_priority_.load(std::memory_order_acquire)) {
+                        retry_delay_ms_ = std::min(retry_delay_ms_, 1500);
+                    }
+                } else {
+                    if (retry_delay_ms_ <= 0) {
+                        retry_delay_ms_ = 1000;
+                    } else {
+                        retry_delay_ms_ = std::min(retry_delay_ms_ * 2, 30000);
+                    }
+                }
+                // De-synchronise reconnects from many channels.
+                std::random_device rd;
+                std::uniform_int_distribution<int> jitter(0, std::max(1, retry_delay_ms_ / 5));
+                retry_delay_ms_ += jitter(rd);
+                // Observe shutdown promptly while waiting out the backoff.
+                for (int waited = 0; waited < retry_delay_ms_ && is_running_.load() &&
+                                    !util::ProcessShutdown::Requested();
+                     waited += 100) {
+                    if (retry_now_.exchange(false, std::memory_order_acq_rel)) {
+                        break;
+                    }
+                    std::this_thread::sleep_for(
+                        std::chrono::milliseconds(std::min(100, retry_delay_ms_ - waited)));
+                }
+                if (open_failed_count_ == 1 || 0 == open_failed_count_ % 10) {
+                    LOG_WARN("{}:{} OpenStream:{} Failed, Status:{} FailedCount:{} nextRetry:{}ms", kTag,
+                             channel_id_, url_, StatusString(status_.status), open_failed_count_,
+                             retry_delay_ms_);
+                }
                 continue;
             }
             open_failed_count_ = 0;
+            retry_delay_ms_    = 0;
+            if (stream_admission_) {
+                service::camera::StreamSlotManager::Instance().ReportOpenSuccess(channel_id_);
+            }
         }
 
         if (is_url_changed_) {

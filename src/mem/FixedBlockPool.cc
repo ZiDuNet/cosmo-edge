@@ -14,6 +14,29 @@
 
 namespace cosmo::mem {
 
+namespace {
+    // Generic override for the 1080p I420 host pool. The historical limit of
+    // 200 blocks was sized for ~30 concurrent channels; larger deployments
+    // (50+ channels at 5 fps) need more in-flight frames before the detector
+    // backpressure gate drops them. Keep the default unchanged and clamp
+    // explicit overrides to a safe range.
+    size_t ResolveGenericI420PoolBlocks(size_t fallback) {
+        constexpr size_t kMinimum = 30;
+        constexpr size_t kMaximum = 1024;
+        const char* raw           = std::getenv("COSMO_I420_POOL_BLOCKS");
+        if (raw == nullptr || *raw == '\0') {
+            return fallback;
+        }
+        char* end              = nullptr;
+        const unsigned long long value = std::strtoull(raw, &end, 10);
+        if (end == raw || *end != '\0' || value < kMinimum || value > kMaximum) {
+            LOG_WARN("Invalid COSMO_I420_POOL_BLOCKS='{}'; using {} blocks", raw, fallback);
+            return fallback;
+        }
+        return static_cast<size_t>(value);
+    }
+}  // namespace
+
 I420PoolLimit ResolveI420PoolLimit(const char* chip, const char* setting) {
     constexpr size_t kDefault = 200;
     constexpr size_t kMaximum = 400;
@@ -52,6 +75,17 @@ FixedBlockPool::FixedBlockPool(size_t size) {
         free_step_    = 1;
         malloc_thres_ = 8;
         free_thres_   = 20;
+    } else if (size == 1280 * 720 * 3 / 2) {
+        // Dedicated 720p I420 class used by the optional 720p NVDEC resize
+        // path. Without it 720p frames fall into the 1280x1080 class, whose
+        // default cap (80 blocks) is far too small for 50+ channels.
+        malloc_step_  = 10;
+        free_step_    = 8;
+        malloc_thres_ = 10;
+        free_thres_   = 20;
+        min_limit_    = 30;
+        max_limit_    = ResolveGenericI420PoolBlocks(400);
+        LOG_INFO("720p I420 pool block limit: {} ({} bytes per block)", max_limit_, size);
     } else if (size == media::kVideoDefaultWidth * media::kVideoDefaultHeightAlign * 3 / 2) {
         malloc_step_  = 10;
         free_step_    = 8;
@@ -66,6 +100,7 @@ FixedBlockPool::FixedBlockPool(size_t size) {
         const auto limit = ResolveI420PoolLimit(nullptr, nullptr);
 #endif
         max_limit_ = limit.blocks;
+        max_limit_ = ResolveGenericI420PoolBlocks(max_limit_);
         min_limit_ = 30;
         if (limit.invalid) {
             LOG_WARN("Invalid COSMO_RK3588_I420_POOL_BLOCKS; using {} blocks", max_limit_);
@@ -135,9 +170,16 @@ size_t FixedBlockPool::TotalBlockCount() const {
 Block* FixedBlockPool::AcquireIdleBlock() {
     std::lock_guard<std::shared_mutex> lock(mtx_);
     if (idle_blocks_.empty()) {
-        LOG_INFO("Pool:{} Step:{} {} Rest:{} Max:{} LimitMax:{} LimitMin:{} Malloc:{} Free:{}", block_size_,
-                 malloc_step_, free_step_, malloc_thres_, free_thres_, max_limit_, min_limit_,
-                 used_blocks_.size(), idle_blocks_.size());
+        // This fires per frame while a pool is saturated; at INFO it floods the
+        // log and the logging itself becomes a throughput problem. Keep it
+        // visible for diagnosis but rate-limited.
+        static thread_local uint64_t saturated_logs = 0;
+        if ((++saturated_logs % 200) == 1) {
+            LOG_WARN("Pool:{} Step:{} {} Rest:{} Max:{} LimitMax:{} LimitMin:{} Malloc:{} Free:{} "
+                     "(saturated, logging every 200)",
+                     block_size_, malloc_step_, free_step_, malloc_thres_, free_thres_, max_limit_,
+                     min_limit_, used_blocks_.size(), idle_blocks_.size());
+        }
         return nullptr;
     }
 

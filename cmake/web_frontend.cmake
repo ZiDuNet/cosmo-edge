@@ -2,6 +2,7 @@
 # Web Frontend Build (Vue 3 + Vite)
 ##########################################################
 find_program(NPM_EXECUTABLE npm REQUIRED)
+find_program(NODE_EXECUTABLE node REQUIRED)
 find_program(BASH_EXECUTABLE bash REQUIRED)
 set(WEB_BUILD_DIR ${CMAKE_BINARY_DIR}/web)
 set(WEB_SRC_DIR   ${CMAKE_CURRENT_SOURCE_DIR}/src/web)
@@ -50,7 +51,10 @@ add_custom_command(
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WEB_SRC_DIR}/package-lock.json" "${WEB_STAGE_DIR}/package-lock.json"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WEB_SRC_DIR}/package.json" "${WEB_STAGE_DIR}/package.json"
     COMMAND ${CMAKE_COMMAND} -E copy_if_different "${WEB_SRC_DIR}/vite.config.js" "${WEB_STAGE_DIR}/vite.config.js"
-    COMMAND ${BASH_EXECUTABLE}
+    COMMAND ${CMAKE_COMMAND} -E env
+            "COSMO_NPM=${NPM_EXECUTABLE}"
+            "COSMO_NODE=${NODE_EXECUTABLE}"
+            ${BASH_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/scripts/build_npm_dependencies.sh"
             "${WEB_STAGE_DIR}"
     COMMAND ${CMAKE_COMMAND} -E chdir "${WEB_STAGE_DIR}"

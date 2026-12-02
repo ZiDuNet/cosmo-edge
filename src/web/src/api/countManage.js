@@ -127,6 +127,14 @@ export default {
       data
     })
   },
+  // 查询本机已编译/可用的推理后端
+  getInferenceBackends: () => {
+    return request({
+      url: '/gtw/cwai/System/InferenceBackends',
+      method: 'post',
+      data: {}
+    })
+  },
   // 保存原子模型配置接口
   saveModelConfig: (data) => {
     return request({
@@ -179,4 +187,178 @@ export default {
       data
     })
   },
+  // 云端大模型 Provider
+  cloudProviderList: () => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/providers/list',
+      method: 'post',
+      data: {}
+    })
+  },
+  saveCloudProvider: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/providers/save',
+      method: 'post',
+      data
+    })
+  },
+  deleteCloudProvider: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/providers/delete',
+      method: 'post',
+      data
+    })
+  },
+  testCloudProvider: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/providers/test',
+      method: 'post',
+      data
+    })
+  },
+  testCloudProviderConfig: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/providers/testConfig',
+      method: 'post',
+      data
+    })
+  },
+  listCloudProviderModels: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/providers/models',
+      method: 'post',
+      data
+    })
+  },
+  cloudModelList: () => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/models/list',
+      method: 'post',
+      data: {}
+    })
+  },
+  saveCloudModel: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/models/save',
+      method: 'post',
+      data
+    })
+  },
+  deleteCloudModel: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/models/delete',
+      method: 'post',
+      data
+    })
+  },
+  testCloudModel: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/models/test',
+      method: 'post',
+      data
+    })
+  },
+  cloudModelMetrics: () => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/metrics',
+      method: 'post',
+      data: {},
+      silentError: true
+    })
+  },
+  cloudInfer: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/infer',
+      method: 'post',
+      data,
+      timeout: 120000
+    })
+  },
+  cloudStudioOverview: () => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/studio/overview',
+      method: 'post',
+      data: {},
+      silentError: true
+    })
+  },
+  cloudPatrolList: () => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/patrol/list',
+      method: 'post',
+      data: {}
+    })
+  },
+  saveCloudPatrol: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/patrol/save',
+      method: 'post',
+      data
+    })
+  },
+  deleteCloudPatrol: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/patrol/delete',
+      method: 'post',
+      data
+    })
+  },
+  runCloudPatrol: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/patrol/run',
+      method: 'post',
+      data,
+      timeout: 120000
+    })
+  },
+  cloudPatrolResults: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/patrol/results',
+      method: 'post',
+      data
+    })
+  },
+  cloudAnnotationList: () => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/annotation/list',
+      method: 'post',
+      data: {}
+    })
+  },
+  saveCloudAnnotation: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/annotation/save',
+      method: 'post',
+      data
+    })
+  },
+  deleteCloudAnnotation: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/annotation/delete',
+      method: 'post',
+      data
+    })
+  },
+  captureCloudAnnotation: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/annotation/capture',
+      method: 'post',
+      data,
+      timeout: 120000
+    })
+  },
+  cloudAnnotationSamples: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/annotation/samples',
+      method: 'post',
+      data
+    })
+  },
+  reviewCloudAnnotation: (data) => {
+    return request({
+      url: '/gtw/cwai/atomic/model/cloud/annotation/review',
+      method: 'post',
+      data
+    })
+  }
 }

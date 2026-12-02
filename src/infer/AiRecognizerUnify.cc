@@ -25,7 +25,8 @@ util::ErrorEnum AiRecognizerUnify::Init() {
     try {
         cosmo::nn::DefaultComponent::Options options;
         recognizer_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_,
+                                                          GetDeviceType(cfg_path_));
     } catch (const std::exception& e) {
         LOG_ERRO("Init SDK Recognizer Failed. CfgPath:{} ModelPath:{}, {}", cfg_path_, model_path_, e.what());
         recognizer_.reset();

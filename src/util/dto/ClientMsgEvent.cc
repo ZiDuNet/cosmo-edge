@@ -221,8 +221,10 @@ void to_json(nlohmann::json& j, const CMsgOnEventsPropertyFace& v) {
 
 void from_json(const nlohmann::json& j, CMsgOnEventsPropertyRecognition& v) {
     JSON_OPT(j, v, matchDegree);
+    JSON_OPT(j, v, similarity);
     JSON_OPT(j, v, matchLibName);
     JSON_OPT(j, v, matchId);
+    JSON_OPT(j, v, groupId);
     JSON_OPT(j, v, LibImage);
     JSON_OPT(j, v, matchName);
     JSON_OPT(j, v, personCode);
@@ -231,8 +233,10 @@ void from_json(const nlohmann::json& j, CMsgOnEventsPropertyRecognition& v) {
 
 void to_json(nlohmann::json& j, const CMsgOnEventsPropertyRecognition& v) {
     j["matchDegree"]  = v.matchDegree;
+    j["similarity"]   = v.similarity;
     j["matchLibName"] = v.matchLibName;
     j["matchId"]      = v.matchId;
+    j["groupId"]      = v.groupId;
     j["LibImage"]     = v.LibImage;
     j["matchName"]    = v.matchName;
     j["personCode"]   = v.personCode;
@@ -332,6 +336,7 @@ void to_json(nlohmann::json& j, const CMsgOnEventsPropertyTarget& v) {
 void from_json(const nlohmann::json& j, CMsgOnEventsPropertyMatchRst& v) {
     JSON_OPT(j, v, matchId);
     JSON_OPT(j, v, matchDegree);
+    JSON_OPT(j, v, similarity);
     JSON_OPT(j, v, groupId);
     JSON_OPT(j, v, groupName);
     JSON_OPT(j, v, baseImageUrl);
@@ -340,6 +345,7 @@ void from_json(const nlohmann::json& j, CMsgOnEventsPropertyMatchRst& v) {
 void to_json(nlohmann::json& j, const CMsgOnEventsPropertyMatchRst& v) {
     j["matchId"]      = v.matchId;
     j["matchDegree"]  = v.matchDegree;
+    j["similarity"]   = v.similarity;
     j["groupId"]      = v.groupId;
     j["groupName"]    = v.groupName;
     j["baseImageUrl"] = v.baseImageUrl;

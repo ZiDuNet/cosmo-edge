@@ -359,44 +359,49 @@ VideoDecoderRockchip::~VideoDecoderRockchip() {
 }
 
 VideoDecoderCapability VideoDecoderRockchip::ProbeCapability(VideoCodecType type) {
+    const auto cpu          = VideoDecoderCpu::ProbeCapability(type);
+    const auto coding       = ToMppCoding(type);
+    const bool device_ready = access("/dev/mpp_service", R_OK | W_OK) == 0;
+    const bool format_ready =
+        coding != MPP_VIDEO_CodingUnused &&
+        mpp_check_support_format(MPP_CTX_DEC, coding) == MPP_OK;
+
     VideoDecoderCapability capability;
-    capability.backend        = "rockchip-mpp-rga";
+    capability.backends = cpu.backends;
     capability.implementation = "rockchip-mpp-vpu";
 
-    const auto coding = ToMppCoding(type);
+    VideoDecoderBackendCapability mpp;
+    mpp.mode      = "mpp";
+    mpp.backend   = "rockchip-mpp-rga";
+    mpp.hardware  = true;
+    mpp.available = device_ready && format_ready;
     if (coding == MPP_VIDEO_CodingUnused) {
-        const auto cpu            = VideoDecoderCpu::ProbeCapability(type);
-        capability.available      = cpu.available;
-        capability.backend        = cpu.available ? "ffmpeg-software-fallback" : capability.backend;
-        capability.implementation = cpu.available ? cpu.implementation : std::string{};
-        capability.detail         = cpu.available
-                                        ? "Codec is outside the MPP H264/H265 scope; FFmpeg fallback is available"
-                                        : "Codec is outside the MPP H264/H265 scope; FFmpeg fallback unavailable";
-        return capability;
-    }
-
-    const bool device_accessible = access("/dev/mpp_service", R_OK | W_OK) == 0;
-    const bool format_supported  = mpp_check_support_format(MPP_CTX_DEC, coding) == MPP_OK;
-    if (device_accessible && format_supported) {
-        capability.available = true;
-        capability.detail =
+        mpp.detail = "codec is outside the MPP H264/H265 scope";
+    } else if (!device_ready) {
+        mpp.detail = "/dev/mpp_service is unavailable";
+    } else if (!format_ready) {
+        mpp.detail = "MPP does not support the requested codec";
+    } else {
+        mpp.detail =
             "MPP VPU decode and DMA-BUF export are available; selected host frames are materialized "
             "through RGA with an observable CPU fallback";
-        return capability;
     }
+    capability.backends.push_back(mpp);
 
-    const auto cpu = VideoDecoderCpu::ProbeCapability(type);
-    if (cpu.available) {
+    if (mpp.available) {
+        capability.available = true;
+        capability.backend   = mpp.backend;
+        capability.detail    = mpp.detail;
+    } else if (cpu.available) {
         capability.available      = true;
         capability.backend        = "ffmpeg-software-fallback";
         capability.implementation = cpu.implementation;
         capability.detail         = "MPP decoder unavailable; FFmpeg software fallback is available";
-        return capability;
+    } else {
+        capability.detail = std::string("MPP decoder unavailable (") +
+                            (device_ready ? "codec unsupported" : "device inaccessible") +
+                            "); FFmpeg fallback unavailable";
     }
-
-    capability.detail = std::string("MPP decoder unavailable (") +
-                        (device_accessible ? "codec unsupported" : "device inaccessible") +
-                        "); FFmpeg fallback unavailable";
     return capability;
 }
 
@@ -419,12 +424,13 @@ bool VideoDecoderRockchip::Open() {
         return false;
     }
 
-    fallback_ = std::make_unique<VideoDecoderCpu>(0);
+    fallback_ = std::make_unique<VideoDecoderCpu>(0, VideoDecoderMode::kSoftware);
     fallback_->SetCodecType(codec_type_, static_cast<int>(width_), static_cast<int>(height_));
     if (!fallback_->Open()) {
         fallback_.reset();
         return false;
     }
+    SetBackendName("ffmpeg-software");
     GetPreviewPipelineMetrics().RecordMppDecodeFallback();
     LOG_WARN("{} MPP decoder unavailable; using FFmpeg decoder {}", idx_name_, cpu_capability.implementation);
     return true;
@@ -514,6 +520,7 @@ bool VideoDecoderRockchip::OpenMpp() {
     }
 
     state_->opened = true;
+    SetBackendName("rockchip-mpp");
     LOG_INFO("{} MPP VPU decoder opened: codec={} materialize=RGA-I420", idx_name_,
              static_cast<int>(codec_type_));
     return true;
@@ -526,6 +533,7 @@ bool VideoDecoderRockchip::Close() {
         fallback_.reset();
     }
     CleanMpp();
+    SetBackendName("");
     return result;
 }
 

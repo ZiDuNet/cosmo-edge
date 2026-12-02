@@ -34,10 +34,18 @@ namespace media {
 
     void VideoDemuxer::ResetCancellation() {
         stop_requested_.store(false);
+        open_interrupted_.store(false);
+    }
+
+    void VideoDemuxer::InterruptCurrentOpen() {
+        if (open_in_progress_.load()) {
+            open_interrupted_.store(true);
+        }
     }
 
     bool VideoDemuxer::StopRequested() const {
-        return stop_requested_.load() || util::ProcessShutdown::Requested() ||
+        return stop_requested_.load() || open_interrupted_.load() ||
+               util::ProcessShutdown::Requested() ||
                (io_running_ && !io_running_->load()) ||
                (io_deadline_ != std::chrono::steady_clock::time_point::max() &&
                 std::chrono::steady_clock::now() >= io_deadline_);
@@ -203,6 +211,7 @@ namespace media {
         // cannot be reused as a fresh input, even if the URL is unchanged.
         CloseStream();
         ResetStreamState();
+        open_interrupted_.store(false);
         local_codec_guard_.Reset();
         local_timeline_.Reset();
         local_file_source_       = false;
@@ -222,7 +231,12 @@ namespace media {
         if (!fmt_ctx_)
             return util::ErrorEnum::DemuxOpenStreamFail;
         fmt_ctx_->interrupt_callback = {&VideoDemuxer::InterruptIo, this};
-        auto ret                     = strategy_->OpenInput(fmt_ctx_, filename_);
+        open_in_progress_.store(true);
+        auto ret = strategy_->OpenInput(fmt_ctx_, filename_);
+        open_in_progress_.store(false);
+        // The interrupt is scoped to this open attempt.  A late interrupt must
+        // never poison the first read after a successful handshake.
+        open_interrupted_.store(false);
         if (ret == util::ErrorEnum::Success && fmt_ctx_ && !StopRequested()) {
             opened_          = true;
             opened_filename_ = filename_;

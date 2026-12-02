@@ -4,7 +4,11 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <sstream>
+
+#include <sys/utsname.h>
 
 #include "service/detail/ServiceRegistry.h"
 #include "service/network/IWifiConfig.h"
@@ -85,11 +89,57 @@ cosmo::util::ErrorEnum SystemOperationServiceImpl::ExportLogs(std::string& fileN
         return cosmo::util::ErrorEnum::SysErr;
     }
 
+    // Add a small, redacted hardware/runtime summary to the configuration
+    // snapshot so support can diagnose platform issues without shell access.
+    const auto diagnostics_path =
+        config_path / (".diagnostics-" + cosmo::util::GenerateUUID() + ".json");
+    {
+        std::ostringstream summary;
+        struct utsname uts {};
+        summary << "{\n";
+        summary << "  \"timestampMs\": " << timestamp << ",\n";
+        summary << "  \"activeRoot\": \"" << cosmo::path::GetAppBaseDir() << "\",\n";
+        summary << "  \"dataRoot\": \"" << cosmo::path::GetBaseDir() << "\",\n";
+        if (uname(&uts) == 0) {
+            summary << "  \"sysname\": \"" << uts.sysname << "\",\n";
+            summary << "  \"release\": \"" << uts.release << "\",\n";
+            summary << "  \"machine\": \"" << uts.machine << "\",\n";
+        }
+        summary << "  \"devices\": {";
+        const std::pair<const char*, const char*> devices[] = {
+            {"/dev/nvidia0", "nvidia"},       {"/dev/kfd", "amdKfd"},
+            {"/dev/dri/renderD128", "dri"},   {"/dev/rknpu", "rockchipNpu"},
+            {"/dev/bmdev-ctl", "sophon"},     {"/dev/accel/accel0", "amdNpu"}};
+        bool first = true;
+        for (const auto& [node, name] : devices) {
+            std::error_code device_error;
+            if (!fs::exists(node, device_error) || device_error) {
+                continue;
+            }
+            if (!first) {
+                summary << ", ";
+            }
+            first = false;
+            summary << "\"" << name << "\": \"" << node << "\"";
+        }
+        summary << "}\n}\n";
+        std::ofstream stream(diagnostics_path, std::ios::out | std::ios::trunc);
+        if (stream) {
+            stream << summary.str();
+        } else {
+            LOG_WARN("Failed to write diagnostics summary to {}", diagnostics_path.string());
+        }
+    }
+
     std::string error;
     if (!CreateLogArchive(log_path, config_path, cosmo::path::GetTemporaryDirPath(), save_path, error)) {
+        std::error_code remove_error;
+        fs::remove(diagnostics_path, remove_error);
         LOG_ERRO("Log export failed: {}", error);
         return cosmo::util::ErrorEnum::SysErr;
     }
+    std::error_code remove_error;
+    fs::remove(diagnostics_path, remove_error);
 
     fileName = archive_name;
     fileUrl  = (fs::path(cosmo::path::GetWebAcessPath(timestamp)) / fileName).string();

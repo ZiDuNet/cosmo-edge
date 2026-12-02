@@ -138,6 +138,7 @@ export class MetricsSampler {
     let primaryAction = null;
     let primaryProcessTotal = null;
     let maxDiscardRate = 0;
+    let sharedDetectorDiscardRate = 0;
     const actionSummaries = [];
 
     for (const a of actions) {
@@ -182,8 +183,20 @@ export class MetricsSampler {
         }
       }
       const actionDiscardDen = actionInsertPeriod + actionDiscardPeriod;
+      // A detector session can be shared by many channels. Its AA_00001
+      // counters are global to the session and are repeated in every channel's
+      // RunningDetail, so they must not be interpreted as per-channel discard.
+      const sharedDetectorAction = actionName.toLowerCase().includes('detector')
+        && !actionName.includes(String(st.channelId ?? ''));
       if (actionDiscardDen > 0) {
-        maxDiscardRate = Math.max(maxDiscardRate, actionDiscardPeriod / actionDiscardDen);
+        if (sharedDetectorAction) {
+          sharedDetectorDiscardRate = Math.max(
+            sharedDetectorDiscardRate,
+            actionDiscardPeriod / actionDiscardDen,
+          );
+        } else {
+          maxDiscardRate = Math.max(maxDiscardRate, actionDiscardPeriod / actionDiscardDen);
+        }
       }
     }
 
@@ -256,6 +269,7 @@ export class MetricsSampler {
       targetFps,
       fpsRatio: fpsRatio != null ? round(fpsRatio, 3) : null,
       discardRate: round(discardRate, 4),
+      detectorDiscardRate: round(sharedDetectorDiscardRate, 4),
       insertPeriod, processPeriod, discardPeriod, periodMs,
       insertTotal, processTotal, discardTotal,
       holdCount, alarmCount,

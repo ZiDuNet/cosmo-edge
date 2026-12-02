@@ -80,6 +80,11 @@ const routes = [
         component: () => import('../views/gam/countManagement/atomicModel/index.vue')
       },
       {
+        path: '/cloudModel',
+        name: 'CloudModelWorkbench',
+        component: () => import('../views/gam/cloudModel/index.vue')
+      },
+      {
         path: '/gam/arrangeDetail',
         name: 'ArrangeDetail',
         component: () => import('../views/gam/countManagement/arrangeDetail/index.vue')
@@ -143,6 +148,11 @@ const routes = [
         name: 'customConfig',
         component: () => import('@/views/box/systemManagement/customConfig/index.vue')
       },
+      {
+        path: '/systemManagement/userManagement',
+        name: 'userManagement',
+        component: () => import('@/views/box/systemManagement/userManagement/index.vue')
+      },
     ]
   },
   // 404 捕获路由 - 必须放在最后
@@ -185,6 +195,12 @@ router.beforeEach((to, from, next) => {
   // 如果访问其他页面但没有 token，重定向到登录页
   if (!token) {
     next('/boxLogin')
+    return
+  }
+
+  if (to.path === '/systemManagement/userManagement' &&
+      (localStorage.getItem('role') || 'admin') !== 'admin') {
+    next('/home')
     return
   }
 

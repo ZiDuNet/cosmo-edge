@@ -100,10 +100,13 @@ bool FaceLib::SaveData() {
     return true;
 }
 
-std::pair<FacePicPtr, float> FaceLib::SearchFeature(const AiFeature &feature, size_t *compared_count) const {
+std::pair<FacePicPtr, float> FaceLib::SearchFeature(const AiFeature &feature, size_t *compared_count,
+                                                    float *raw_distance) const {
     std::shared_lock<std::shared_mutex> lock(mtx_);
     if (compared_count)
         *compared_count = 0;
+    if (raw_distance)
+        *raw_distance = -1.0f;
     if (vec_faces_.empty() || feature.feature.empty()) {
         return {nullptr, -1.0f};
     }
@@ -167,6 +170,8 @@ std::pair<FacePicPtr, float> FaceLib::SearchFeature(const AiFeature &feature, si
         return res1.second < res2.second;
     });
     if (result != dev_res.end()) {
+        if (raw_distance)
+            *raw_distance = result->second;
         return {
             vec_faces_[result->first],
             service::ServiceRegistry::Instance().Get<service::IFaceFeature>().GetFaceScore(result->second)};

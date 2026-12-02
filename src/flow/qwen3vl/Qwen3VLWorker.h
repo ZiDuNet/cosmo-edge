@@ -27,6 +27,12 @@ enum class Qwen3VLGenerationStyle {
     CUSTOM    = 3   // Custom
 };
 
+enum class Qwen3VLOutputMode {
+    JUDGE      = 0,  // yes/no gate (legacy behaviour)
+    DESCRIBE   = 1,  // pass through description, no alarm
+    STRUCTURED = 2   // decision/category/severity/description structured output
+};
+
 struct Qwen3VLWorkerChannel {
     std::string channel;
     std::vector<std::string> tasks;
@@ -37,6 +43,7 @@ struct Qwen3VLWorkerParamEl {
     std::string prompt;
     bool advanced_mode{false};
     Qwen3VLGenerationStyle generation_style{Qwen3VLGenerationStyle::STANDARD};
+    Qwen3VLOutputMode output_mode{Qwen3VLOutputMode::JUDGE};
     Qwen3VLGenerationParam gen_param;  // Generation parameters for AISDK layer
     OpenAiVlmConfig open_ai_config;
     VisualParameters visual_parameters;

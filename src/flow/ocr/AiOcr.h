@@ -29,6 +29,8 @@ private:
 
     std::string alg_code_;
     AiOcrWordClassifierUnifyPtr classifier_;
+    bool landmark_mismatch_logged_{false};
+    uint64_t empty_text_count_{0};
 };
 
 using AiOcrPtr = std::shared_ptr<AiOcr>;

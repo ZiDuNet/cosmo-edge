@@ -34,6 +34,10 @@ public:
     bool SetVideoRepeatCount(int repeatCount);
     bool SetVideoFps(float fps);
     bool SetPollChannel(const std::string& channelId);
+    void SetStreamAdmission(bool enabled);
+    void SetPreviewPriority(bool preview);
+    void RequestStreamRetry();
+    void RequestStreamYield();
     [[nodiscard]] std::string GetUrl() const {
         return url_;
     };
@@ -89,6 +93,8 @@ protected:
 private:
     bool OpenStream();
     void CloseStream();
+    bool AcquireStreamSlot();
+    void ReleaseStreamSlot();
     void EndPendingLocalRepeat();
     void HandleStream();
     std::string StatusString(service::camera::AlgDemuxStatus status);
@@ -109,11 +115,19 @@ private:
     bool is_have_report_{false};
     bool pending_local_recording_{false};  // Demux thread only.
     std::atomic<bool> is_opened_{false};
+    bool stream_admission_{false};
+    bool slot_held_{false};  // Demux thread owns slot release.
+    std::atomic<bool> preview_priority_{false};
+    std::atomic<bool> yield_requested_{false};
+    std::atomic<bool> retry_now_{false};
     service::camera::AlgDemuxStatusInfo status_{};
     int video_repeat_count_{1};  // Maximum video repeat count
     int video_read_count_{0};    // Current repeat iteration
     int no_data_count_{0};
     int open_failed_count_{0};    // Consecutive open-failure count
+    int retry_delay_ms_{0};       // Demux-thread-owned reconnect backoff.
+    std::atomic<uint64_t> reconnect_count_{0};
+    std::atomic<int64_t> last_frame_ts_ms_{0};
     uint64_t onvif_revision_{0};  // Demux-thread-owned version of prepared credentials/profile.
     size_t read_frames_{0};
     mutable size_t check_active_frame_{0};

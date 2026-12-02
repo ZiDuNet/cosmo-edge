@@ -449,7 +449,8 @@ TEST_CASE("VideoTaskHandler: ListChannel with matching tasks", "[video-task-hand
     dto.algorithmCode = "alg1";
 
     REQUIRE_CALL(f.mocks.cameraSvc,
-                 Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_))
+                 Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
+                       trompeloeil::_, trompeloeil::_, trompeloeil::_))
         .RETURN(std::vector<cosmo::MsgCameraInfo>{cam});
     REQUIRE_CALL(f.mocks.cameraSvc, GetTasks(trompeloeil::_))
         .RETURN(std::vector<cosmo::service::camera::CameraTaskDto>{dto});
@@ -473,7 +474,8 @@ TEST_CASE("VideoTaskHandler: ListChannel no matching tasks", "[video-task-handle
     dto.algorithmCode = "alg_other";
 
     REQUIRE_CALL(f.mocks.cameraSvc,
-                 Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_))
+                 Query(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_,
+                       trompeloeil::_, trompeloeil::_, trompeloeil::_))
         .RETURN(std::vector<cosmo::MsgCameraInfo>{cam});
     REQUIRE_CALL(f.mocks.cameraSvc, GetTasks(trompeloeil::_))
         .RETURN(std::vector<cosmo::service::camera::CameraTaskDto>{dto});
@@ -608,7 +610,7 @@ TEST_CASE("VideoTaskHandler: ApplyParamsBatch skips unreadable target without wr
     recv.algorithmId      = "alg1";
     recv.targetChannelIds = {"missing", "healthy"};
     REQUIRE_CALL(f.mocks.cameraSvc, QueryTaskArea("missing", "alg1", trompeloeil::_, trompeloeil::_))
-        .RETURN(cosmo::util::ErrorEnum::TaskNotExist);
+        .RETURN(cosmo::util::ErrorEnum::CameraNotExist);
     FORBID_CALL(f.mocks.cameraSvc,
                 SaveOrUpdateTask("missing", trompeloeil::_, trompeloeil::_, trompeloeil::_));
     REQUIRE_CALL(f.mocks.cameraSvc, QueryTaskArea("healthy", "alg1", trompeloeil::_, trompeloeil::_))
@@ -620,7 +622,63 @@ TEST_CASE("VideoTaskHandler: ApplyParamsBatch skips unreadable target without wr
     REQUIRE(errc == cosmo::util::ErrorEnum::Success);
     REQUIRE(response.resData.failedList.size() == 1);
     REQUIRE(response.resData.failedList[0].id == "missing");
-    REQUIRE(response.resData.failedList[0].resCode == static_cast<int>(cosmo::util::ErrorEnum::TaskNotExist));
+    REQUIRE(response.resData.failedList[0].resCode ==
+            static_cast<int>(cosmo::util::ErrorEnum::CameraNotExist));
+}
+
+TEST_CASE("VideoTaskHandler: ApplyParamsBatch creates a task on a new channel",
+          "[video-task-handler][batch-regions]") {
+    TestFixture f;
+    std::error_condition errc;
+    cosmo::VideoTask::MsgApplyParamsBatchRecv recv;
+    recv.algorithmId      = "alg1";
+    recv.scheduleId       = "schedule1";
+    recv.targetChannelIds = {"new-channel"};
+    cosmo::MsgDynamicKeyValue param;
+    param.key   = "param.sensitivity";
+    param.value = "3";
+    recv.taskConfig.params.push_back(param);
+
+    REQUIRE_CALL(f.mocks.cameraSvc, QueryTaskArea("new-channel", "alg1", trompeloeil::_, trompeloeil::_))
+        .WITH(_3.empty() && _4.empty())
+        .RETURN(cosmo::util::ErrorEnum::TaskNotExist);
+
+    std::vector<cosmo::MsgTaskConfig> saved;
+    REQUIRE_CALL(f.mocks.cameraSvc,
+                 SaveOrUpdateTask("new-channel", "alg1", trompeloeil::_, "schedule1"))
+        .LR_SIDE_EFFECT(saved.push_back(_3))
+        .RETURN(cosmo::util::ErrorEnum::Success);
+
+    const auto response = f.handler.Handle(std::move(recv), errc);
+    REQUIRE(errc == cosmo::util::ErrorEnum::Success);
+    REQUIRE(response.resData.failedList.empty());
+    REQUIRE(saved.size() == 1);
+    REQUIRE(saved[0].areas.empty());
+    REQUIRE(saved[0].shieldedAreas.empty());
+    REQUIRE(saved[0].params.size() == 1);
+    REQUIRE(saved[0].params[0].key.ToString() == "param.sensitivity");
+    REQUIRE(saved[0].params[0].value.ToString() == "3");
+}
+
+TEST_CASE("VideoTaskHandler: ApplyParamsBatch does not create on task initialization failure",
+          "[video-task-handler][batch-regions]") {
+    TestFixture f;
+    std::error_condition errc;
+    cosmo::VideoTask::MsgApplyParamsBatchRecv recv;
+    recv.algorithmId      = "alg1";
+    recv.targetChannelIds = {"unready"};
+
+    REQUIRE_CALL(f.mocks.cameraSvc, QueryTaskArea("unready", "alg1", trompeloeil::_, trompeloeil::_))
+        .RETURN(cosmo::util::ErrorEnum::TaskCreateFailed);
+    FORBID_CALL(f.mocks.cameraSvc,
+                SaveOrUpdateTask("unready", trompeloeil::_, trompeloeil::_, trompeloeil::_));
+
+    const auto response = f.handler.Handle(std::move(recv), errc);
+    REQUIRE(errc == cosmo::util::ErrorEnum::Success);
+    REQUIRE(response.resData.failedList.size() == 1);
+    REQUIRE(response.resData.failedList[0].id == "unready");
+    REQUIRE(response.resData.failedList[0].resCode ==
+            static_cast<int>(cosmo::util::ErrorEnum::TaskCreateFailed));
 }
 
 // ============================================================================

@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <codecvt>
+#include <cstdint>
 #include <locale>
 #include <regex>
 #include <stdexcept>
@@ -110,9 +111,51 @@ std::wstring StringToWstring(const std::string& str_input) {
     }
 }
 #else
-std::wstring StringToWstring(const std::string& /*str_input*/) {
-    LOG_WARN("{}", "NOT SUPPORT");
-    return L"";
+std::wstring StringToWstring(const std::string& str_input) {
+    // Portable UTF-8 decode for CPU/GPU builds. wchar_t is UCS-4 on Linux and
+    // UTF-16 on Windows; this path is only used for plate validation, whose
+    // character set fits the BMP.
+    std::wstring result;
+    result.reserve(str_input.size());
+    for (size_t i = 0; i < str_input.size();) {
+        const auto lead = static_cast<unsigned char>(str_input[i]);
+        uint32_t code   = lead;
+        size_t extra    = 0;
+        if ((lead & 0x80U) == 0) {
+            extra = 0;
+        } else if ((lead & 0xE0U) == 0xC0U) {
+            code  = lead & 0x1FU;
+            extra = 1;
+        } else if ((lead & 0xF0U) == 0xE0U) {
+            code  = lead & 0x0FU;
+            extra = 2;
+        } else if ((lead & 0xF8U) == 0xF0U) {
+            code  = lead & 0x07U;
+            extra = 3;
+        } else {
+            ++i;
+            continue;
+        }
+        if (i + extra >= str_input.size()) {
+            break;
+        }
+        bool valid = true;
+        for (size_t k = 1; k <= extra; ++k) {
+            const auto next = static_cast<unsigned char>(str_input[i + k]);
+            if ((next & 0xC0U) != 0x80U) {
+                valid = false;
+                break;
+            }
+            code = (code << 6U) | (next & 0x3FU);
+        }
+        if (valid) {
+            result.push_back(static_cast<wchar_t>(code));
+            i += extra + 1;
+        } else {
+            ++i;
+        }
+    }
+    return FilterPlateChars(result);
 }
 #endif
 

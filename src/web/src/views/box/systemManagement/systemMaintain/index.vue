@@ -33,6 +33,12 @@
           <el-button type="primary" size="small" @click="downloadLog" class="ui-secondary-button">{{ t('systemManage.downloadDeviceLog') }}</el-button>
         </div>
       </el-tab-pane>
+      <el-tab-pane label="版本回滚" name="rollback">
+        <div class="reset-container rollback-panel">
+          <p class="rollback-tip">回滚会恢复到上一次升级前保留的完整版本，并保留故障版本用于排查。设备将自动重启。</p>
+          <el-button type="warning" size="small" :loading="rollbackLoading" @click="handleRollback">回滚到上一版本</el-button>
+        </div>
+      </el-tab-pane>
       <el-tab-pane v-if="authorization.supported" :label="t('systemManage.modelAuthorization')" name="authorization">
         <div class="authorization-container">
           <el-descriptions :column="1" border>
@@ -53,12 +59,43 @@
       <el-tab-pane :label="t('systemManage.taskRunningDetail')" name="task">
         <running-detail v-if="activeTab==='task'" />
       </el-tab-pane>
+      <el-tab-pane label="推理调度" name="scheduler">
+        <div class="scheduler-container">
+          <el-alert type="info" :closable="false" show-icon
+            title="所有模型共享全局 Worker 预算；超出预算时按最近最少使用驱逐空闲实例，而不是为每个模型各加载一份。" />
+          <el-form inline class="scheduler-form">
+            <el-form-item label="全局 Worker 上限">
+              <el-input-number v-model="scheduler.maxWorkers" :min="1" :max="64" />
+            </el-form-item>
+            <el-form-item label="单模型上限">
+              <el-input-number v-model="scheduler.maxWorkersPerModel" :min="1" :max="64" />
+            </el-form-item>
+            <el-form-item label="排队超时(ms)">
+              <el-input-number v-model="scheduler.queueTimeoutMs" :min="0" :max="60000" :step="100" />
+            </el-form-item>
+            <el-form-item>
+              <el-button @click="loadScheduler">刷新</el-button>
+              <el-button type="primary" @click="saveScheduler">保存</el-button>
+            </el-form-item>
+          </el-form>
+          <el-descriptions :column="4" border>
+            <el-descriptions-item label="已占用">{{ scheduler.usedWorkers }}</el-descriptions-item>
+            <el-descriptions-item label="排队中">{{ scheduler.waitingRequests }}</el-descriptions-item>
+            <el-descriptions-item label="累计驱逐">{{ scheduler.evictions }}</el-descriptions-item>
+            <el-descriptions-item label="累计超时">{{ scheduler.timeouts }}</el-descriptions-item>
+          </el-descriptions>
+          <el-table :data="schedulerRows" size="small" class="scheduler-table">
+            <el-table-column prop="model" label="模型 / 算法" />
+            <el-table-column prop="used" label="占用 Worker" width="140" align="right" />
+          </el-table>
+        </div>
+      </el-tab-pane>
     </el-tabs>
   </div>
 </template>
 
 <script setup>
-import { ref, watch, onBeforeUnmount, onMounted, getCurrentInstance } from 'vue'
+import { ref, computed, watch, onBeforeUnmount, onMounted, getCurrentInstance } from 'vue'
 import { ElMessage, ElMessageBox, ElLoading } from 'element-plus'
 import RunningDetail from './components/RunningDetail.vue'
 import { t } from '@/i18n'
@@ -81,6 +118,43 @@ const upgradeStatusPollIntervalMs = 5000
 const upgradeRecoveryTimeoutMs = 15 * 60 * 1000
 let upgradeLoading = null
 const authorization = ref({ supported: false, authorized: false, state: 'unsupported' })
+const scheduler = ref({
+  maxWorkers: 4,
+  maxWorkersPerModel: 4,
+  queueTimeoutMs: 1500,
+  usedWorkers: 0,
+  waitingRequests: 0,
+  evictions: 0,
+  timeouts: 0,
+  byModel: {}
+})
+const schedulerRows = computed(() =>
+  Object.entries(scheduler.value.byModel || {}).map(([model, used]) => ({ model, used }))
+)
+
+const loadScheduler = async () => {
+  try {
+    const response = await $API.inferenceScheduler({})
+    const data = response?.resData?.resData || response?.resData || {}
+    scheduler.value = { ...scheduler.value, ...data }
+  } catch (error) {
+    ElMessage.error(normalizeApiError(error).message || '读取推理调度配置失败')
+  }
+}
+
+const saveScheduler = async () => {
+  try {
+    await $API.inferenceScheduler({
+      maxWorkers: scheduler.value.maxWorkers,
+      maxWorkersPerModel: scheduler.value.maxWorkersPerModel,
+      queueTimeoutMs: scheduler.value.queueTimeoutMs
+    })
+    ElMessage.success('推理调度配置已保存')
+    await loadScheduler()
+  } catch (error) {
+    ElMessage.error(normalizeApiError(error).message || '保存推理调度配置失败')
+  }
+}
 
 const refreshAuthorization = async () => {
   try {
@@ -177,6 +251,8 @@ const finishUpgradeRecovery = async (loading) => {
 watch(activeTab, (newVal) => {
   if (newVal === 'task') {
     // Task tab logic if needed
+  } else if (newVal === 'scheduler') {
+    loadScheduler()
   }
 }, { immediate: true })
 
@@ -436,6 +512,23 @@ const downloadLog = () => {
   })
 }
 
+const rollbackLoading = ref(false)
+const handleRollback = async () => {
+  try {
+    await ElMessageBox.confirm(
+      '确定回滚到上一版本？设备会停止推理并重启，期间视频预览不可用。',
+      '版本回滚',
+      { type: 'warning', confirmButtonText: '回滚', cancelButtonText: '取消' }
+    )
+    rollbackLoading.value = true
+    await $API.boxRollback({})
+    ElMessage.success('回滚请求已接受，设备正在重启')
+    setTimeout(() => window.location.replace('/box/#/boxLogin'), 15000)
+  } catch {
+    rollbackLoading.value = false
+  }
+}
+
 const downloadFile = async (resData) => {
   const response = await fetch(resData.fileUrl)
   if (!response.ok) throw new Error(t('api.fileFetchFailed'))
@@ -458,6 +551,20 @@ onBeforeUnmount(() => {
 </script>
 
 <style lang="scss" scoped>
+.rollback-panel {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 12px;
+}
+
+.rollback-tip {
+  margin: 0;
+  max-width: 680px;
+  color: var(--el-text-color-secondary);
+  line-height: 1.6;
+}
+
 .system-maintain {
   padding: 0;
   background: transparent;
@@ -577,6 +684,18 @@ onBeforeUnmount(() => {
 
   .refresh-btn {
     margin-bottom: 10px;
+  }
+}
+
+.scheduler-container {
+  padding: 20px;
+
+  .scheduler-form {
+    margin: 18px 0;
+  }
+
+  .scheduler-table {
+    margin-top: 18px;
   }
 }
 </style>

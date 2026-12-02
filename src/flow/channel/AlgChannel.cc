@@ -99,6 +99,31 @@ bool AlgChannel::SetPollChannel(const std::string& channel_id) {
     return demuxer_.SetPollChannel(channel_id);
 }
 
+void AlgChannel::SetDecoderMode(const std::string& mode) {
+    LOG_INFO("Channel {} Set decoder mode:{}.", channel, mode);
+    decoder_.SetDecoderMode(mode);
+}
+
+void AlgChannel::SetStreamAdmission(bool enabled) {
+    demuxer_.SetStreamAdmission(enabled);
+}
+
+void AlgChannel::SetPreviewPriority(bool preview) {
+    demuxer_.SetPreviewPriority(preview);
+}
+
+void AlgChannel::RequestStreamYield() {
+    demuxer_.RequestStreamYield();
+}
+
+void AlgChannel::SetMotionGateConfig(const MotionGateConfig& config) {
+    decoder_.SetMotionGateConfig(config);
+}
+
+MotionGateSnapshot AlgChannel::GetMotionGateSnapshot() const {
+    return decoder_.GetMotionGateSnapshot();
+}
+
 std::string AlgChannel::GetUrl() const {
     return demuxer_.GetUrl();
 }
@@ -133,7 +158,13 @@ bool AlgChannel::GetFrameInfo(bool& is_live, int64_t& index, int64_t& pts, int64
 }
 
 bool AlgChannel::GetAttr(MsgCameraAttr& attr) {
-    return demuxer_.GetAttr(attr);
+    const bool result      = demuxer_.GetAttr(attr);
+    attr.decoderBackend    = decoder_.GetDecoderBackend();
+    const auto gate        = decoder_.GetMotionGateSnapshot();
+    attr.motionGateState   = MotionGate::StateName(gate.state);
+    attr.motionGateScore   = gate.motionScore;
+    attr.motionGateSkippedFrames = gate.skippedFrames;
+    return result;
 }
 
 VideoFramePtr AlgChannel::CaptureImage(int timeout_ms) {

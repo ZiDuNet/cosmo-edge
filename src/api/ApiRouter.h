@@ -74,6 +74,7 @@ public:
 
 private:
     bool CredentialValid(RequestDispatchContext& context, InterfaceMsgAuthType interface_auth_type);
+    bool AuthorizeRequest(const RequestDispatchContext& context) const;
 
     void RegisterManagementRoutes();
     void RegisterCoreRoutes();

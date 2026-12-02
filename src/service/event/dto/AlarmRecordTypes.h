@@ -5,6 +5,7 @@
 
 #include <cstdint>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace cosmo::service {
@@ -22,6 +23,7 @@ struct AlarmQueryCondition {
     std::vector<std::string> algorithmCodes;
     std::vector<std::string> categorys;
     int reportStatus{-1};
+    int reviewStatus{-1};
     bool bExportTotalCount{true};
     int pageNum{1};
     int pageSize{10};
@@ -72,6 +74,10 @@ struct AlarmEventRecord {
     std::string propRelatedColor;
     std::string propType;
     std::string propDirection;
+    int reviewStatus{0};
+    std::string reviewNote;
+    std::string reviewedBy;
+    int64_t reviewedAt{0};
 };
 
 /// Paginated alarm event query result.
@@ -86,10 +92,46 @@ struct AlarmDeleteFailure {
     std::string reason;
 };
 
+/// Minimal summary used by the camera runtime view.  The full evidence is
+/// loaded only when the operator opens the event.
+struct AlarmLatestEvent {
+    std::string eventId;
+    std::string cameraId;
+    int64_t timestamp{0};
+    std::string category;
+    std::string algorithmCode;
+};
+
 struct AlarmDeleteResult {
     std::vector<std::string> deletedIds;
     std::vector<std::string> missingIds;
     std::vector<AlarmDeleteFailure> failedItems;
+};
+
+struct AlarmReviewRecord {
+    std::string id;
+    int reviewStatus{0};
+    std::string reviewNote;
+    std::string reviewedBy;
+    int64_t reviewedAt{0};
+};
+
+struct AlarmDailySummary {
+    std::string date;
+    int64_t total{0};
+    int64_t pendingReview{0};
+    int64_t confirmed{0};
+    int64_t falsePositive{0};
+    int64_t ignored{0};
+};
+
+struct AlarmOverviewStats {
+    int64_t total{0};
+    int64_t pendingReview{0};
+    int64_t confirmed{0};
+    int64_t falsePositive{0};
+    int64_t ignored{0};
+    std::vector<AlarmDailySummary> daily;
 };
 
 // ─── Passenger Flow Query Types ─────────────────────────────────────

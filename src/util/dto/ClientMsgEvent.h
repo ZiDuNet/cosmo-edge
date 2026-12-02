@@ -28,9 +28,11 @@ struct CMsgOnEventsPropertyFace {
 };
 
 struct CMsgOnEventsPropertyRecognition {
-    float matchDegree{-0.1f};  // Similarity
+    float matchDegree{-0.1f};  // Calibrated library match score (not cosine similarity)
+    float similarity{-1.0f};   // Raw cosine similarity in [-1,1], -1 when unavailable
     std::string matchLibName;  // Name of the face library
     std::string matchId;
+    std::string groupId;       // Matched target library ID
     std::string LibImage;    // URL of the face library image
     std::string matchName;   // Name
     std::string personCode;  // Person code
@@ -152,7 +154,8 @@ struct CMsgOnEventsPropertyTarget {
 // Matching result
 struct CMsgOnEventsPropertyMatchRst {
     std::string matchId;       // Matched target ID (highest similarity even if threshold not met)
-    float matchDegree{-1.0};   // Similarity
+    float matchDegree{-1.0};   // Calibrated library match score (not cosine similarity)
+    float similarity{-1.0};    // Raw cosine similarity in [-1,1], -1 when unavailable
     std::string groupId;       // Matched target library ID
     std::string groupName;     // Matched target library name
     std::string baseImageUrl;  // Comparison base library image

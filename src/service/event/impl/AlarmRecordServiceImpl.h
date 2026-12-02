@@ -24,12 +24,19 @@ public:
 
     std::vector<cosmo::MsgEventUnit> QueryEvents(cosmo::MsgConditionEvent& condition,
                                                  int64_t& total) override;
+    std::unordered_map<std::string, AlarmLatestEvent> QueryLatestByCameraIds(
+        const std::vector<std::string>& camera_ids) override;
 
     AlarmQueryResult QueryAlarmRecords(const AlarmQueryCondition& condition, int order) override;
 
     FlowQueryResult QueryPassengerFlow(const FlowQueryCondition& condition) override;
 
     bool UpdateAlarmReportStatus(const std::string& record_id, bool reported) override;
+
+    bool UpdateAlarmReview(const std::string& record_id, int review_status, const std::string& review_note,
+                           const std::string& reviewed_by, AlarmReviewRecord& record) override;
+
+    AlarmOverviewStats QueryOverviewStats(int days) override;
 
     bool Insert(cosmo::AlarmRecordUnit& unit) override;
 

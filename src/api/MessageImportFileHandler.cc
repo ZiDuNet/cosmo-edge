@@ -25,14 +25,19 @@ service::MsgImportFileSend MessageImportFileHandler::Handle(service::MsgImportFi
     LOG_INFO("{} filePath:{}  filename:{}", kTag, data.filePath, data.filename);
 
     if (data.importType == 1) {
-        // Upgrade — not implemented
+        errc = util::ErrorEnum::NotImplement;
+        throw util::ErrorMessage(util::ErrorEnum::NotImplement,
+                                 "Upgrade package import is not implemented");
     } else if (data.importType == 2) {
         service::ServiceRegistry::Instance().Get<service::IFaceImport>().ImportFile(data.filePath,
                                                                                     data.faceLibId);
     } else if (data.importType == 3) {
-        // Person recognition import — not implemented
+        errc = util::ErrorEnum::NotImplement;
+        throw util::ErrorMessage(util::ErrorEnum::NotImplement,
+                                 "Person recognition import is not implemented");
     } else if (data.importType == 4) {
-        // Object import — not implemented
+        errc = util::ErrorEnum::NotImplement;
+        throw util::ErrorMessage(util::ErrorEnum::NotImplement, "Object import is not implemented");
     } else if (data.importType == 5) {
         std::error_code err;
         auto& audio_svc = service::ServiceRegistry::Instance().Get<service::IAudioService>();
@@ -76,7 +81,7 @@ service::MsgImportFileSend MessageImportFileHandler::Handle(service::MsgImportFi
     } else if (data.importType == 5) {
         purpose = service::UploadPurpose::kAudio;
     } else {
-        errc = util::ErrorEnum::UnknownOperation;
+        errc = util::ErrorEnum::NotImplement;
         return result;
     }
 

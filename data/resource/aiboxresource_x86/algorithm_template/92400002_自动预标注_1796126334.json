@@ -1,0 +1,18 @@
+{
+  "algorithmId": "92400002",
+  "algorithmCode": 92400002,
+  "algorithmName": "自动预标注",
+  "algorithmCategory": 2,
+  "algorithmUsage": 1,
+  "checkType": 42626,
+  "createTime": 1796126334988,
+  "updateTime": 1796126334988,
+  "confVersionId": "default-92400002",
+  "algorithmMetadata": "{\"params\": [], \"region\": {\"heads\": [{\"defaultValue\": \"\", \"description\": \"区域名称：必填，限制32字符\", \"failedTip\": \"请输入长度小于32位且不包含空格的字符串\", \"isColumn\": true, \"key\": \"name\", \"name\": \"区域名称\", \"options\": null, \"range\": \"\", \"regexpr\": \"/^\\\\S{1,32}$/\", \"step\": null, \"type\": \"text\"}], \"areasTitle\": null}, \"regionType\": \"quadrilateral\", \"scheduleSupport\": false, \"enableShieldedRegion\": false, \"maxAreaCount\": 1, \"defaultFullScreen\": true}",
+  "algorithmProcessdata": "[{\"actionId\": \"BA_00001\", \"actionName\": \"视频解码\", \"remark\": \"\", \"flowActionId\": \"3c61bba4\", \"preFlowActionId\": \"-1\", \"configObject\": {\"webConfig\": {\"labelList\": [], \"labelFilterList\": [], \"metaDataParams\": [], \"atomic\": {}}, \"params\": []}, \"actionNameI18nKey\": \"resource.action.ba_00001.actionname\"}, {\"actionId\": \"AA_00001\", \"actionName\": \"目标检测算法\", \"remark\": \"\", \"flowActionId\": \"83b4eb95\", \"preFlowActionId\": \"3c61bba4\", \"configObject\": {\"webConfig\": {\"labelList\": [{\"label\": \"0\", \"class_name\": \"pedestrian\", \"nameCN\": \"行人\", \"threshold\": [0.25], \"used\": true, \"position\": \"83b4eb95\", \"atomicCode\": \"1001003\"}], \"labelFilterList\": [], \"metaDataParams\": [], \"atomic\": {\"atomicCode\": \"1001003\", \"atomicName\": \"行人检测\", \"position\": \"83b4eb95\", \"labelList\": [{\"label\": \"0\", \"class_name\": \"pedestrian\", \"nameCN\": \"行人\", \"threshold\": [0.25], \"used\": true, \"position\": \"83b4eb95\", \"atomicCode\": \"1001003\"}], \"categoriesLabelList\": []}}, \"params\": [{\"key\": \"atomicCode\", \"value\": \"1001003\"}, {\"key\": \"Enableftp\", \"value\": \"1\"}, {\"key\": \"fps\", \"value\": \"0.2\"}]}, \"actionNameI18nKey\": \"resource.action.aa_00001.actionname\"}, {\"actionId\": \"BA_00012\", \"actionName\": \"样本采集输出\", \"remark\": \"\", \"flowActionId\": \"7ec477cd\", \"preFlowActionId\": \"83b4eb95\", \"configObject\": {\"webConfig\": {\"labelList\": [], \"labelFilterList\": [], \"metaDataParams\": [], \"atomic\": {}}, \"params\": [{\"key\": \"output.name\", \"value\": \"自动预标注\"}, {\"key\": \"param.projectId\", \"value\": \"\"}]}, \"actionNameI18nKey\": \"resource.action.ba_00012.actionname\"}]",
+  "atomicList": "[{\"position\": \"83b4eb95\", \"atomicCode\": \"1001003\", \"atomicName\": \"行人检测\", \"labelList\": [{\"label\": \"0\", \"class_name\": \"pedestrian\", \"nameCN\": \"行人\", \"threshold\": [0.25], \"used\": true, \"position\": \"83b4eb95\", \"atomicCode\": \"1001003\"}]}]",
+  "remark": "目标检测后把抓拍帧与结构化结果写入标注样本池，供人工审核。",
+  "description": "",
+  "algorithmNameI18nKey": "resource.algorithm.92400002.algorithmname",
+  "remarkI18nKey": "resource.algorithm.92400002.remark"
+}

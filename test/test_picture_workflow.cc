@@ -52,8 +52,17 @@ public:
         if (negativeVlm) {
             data->bHaveLogic      = true;
             data->pictureDecision = "not_matched";
-            data->vlmResults.push_back(
-                {"vlm", "vlm:0", "model", "Is a person visible?", "No", "not_matched", 12.5, "7", "1000"});
+            VlmResult result;
+            result.nodeId      = "vlm";
+            result.targetId    = "vlm:0";
+            result.modelCode   = "model";
+            result.question    = "Is a person visible?";
+            result.answer      = "No";
+            result.decision    = "not_matched";
+            result.durationMs  = 12.5;
+            result.frameIndex  = "7";
+            result.timestamp   = "1000";
+            data->vlmResults.push_back(std::move(result));
         }
         seen = data->chanDataDetect.detRet ? data->chanDataDetect.detRet->targets.size() : 0;
         if (modelIds && data->chanDataDetect.detRet)

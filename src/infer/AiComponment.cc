@@ -3,10 +3,16 @@
 #include "infer/AiComponment.h"
 
 #include <algorithm>
+#include <cstdlib>
+#include <fstream>
 #include <limits>
+#include <mutex>
 #include <new>
+#include <unordered_map>
 
+#include "nn/backend/backend_registry.h"
 #include "nn/utils/blob_memory_size_info.h"
+#include "nlohmann/json.hpp"
 
 #ifdef COSMO_NN_USE_SOPHON_BACKEND
 #include "bmcv_api_ext.h"
@@ -15,14 +21,114 @@
 #include "util/Log.h"
 
 namespace cosmo {
-cosmo::nn::DeviceType GetDeviceType() {
+namespace {
+
+std::string ReadConfigString(const std::string& cfg_path, const char* key) {
+    if (cfg_path.empty()) {
+        return {};
+    }
+    std::ifstream stream(cfg_path);
+    if (!stream.is_open()) {
+        return {};
+    }
+    try {
+        nlohmann::json config;
+        stream >> config;
+        if (config.contains(key) && config.at(key).is_string()) {
+            return config.at(key).get<std::string>();
+        }
+    } catch (const std::exception&) {
+        // A malformed config is reported by the pipeline loader; selection
+        // falls back to the environment/default rather than failing here.
+    }
+    return {};
+}
+
+std::string EnvironmentValue(const char* name) {
+    const char* value = std::getenv(name);
+    return value == nullptr ? std::string{} : std::string{value};
+}
+
+bool IsAuto(const std::string& value) {
+    return value.empty() || value == "auto" || value == "default";
+}
+
+cosmo::nn::DeviceType CompileTimeBackend() {
 #if defined(COSMO_NN_USE_CPU_BACKEND)
-    return cosmo::nn::DeviceType::DEVICE_CPU;
+    return cosmo::nn::DEVICE_CPU;
 #elif defined(COSMO_NN_USE_RKNN_BACKEND)
-    return cosmo::nn::DeviceType::DEVICE_RKNN;
+    return cosmo::nn::DEVICE_RKNN;
 #else
-    return cosmo::nn::DeviceType::DEVICE_SOPHON_TPU;
+    return cosmo::nn::DEVICE_SOPHON_TPU;
 #endif
+}
+
+}  // namespace
+
+cosmo::nn::DeviceType GetDeviceType() {
+    return GetDeviceType(std::string{});
+}
+
+cosmo::nn::DeviceType GetDeviceType(const std::string& cfg_path) {
+    auto engine = ReadConfigString(cfg_path, "infer_engine");
+    auto device = ReadConfigString(cfg_path, "infer_device");
+
+    if (engine.empty()) {
+        engine = EnvironmentValue("COSMO_INFER_ENGINE");
+    }
+    if (device.empty()) {
+        device = EnvironmentValue("COSMO_INFER_DEVICE");
+    }
+
+    // This helper is called for every blob conversion. Cache the resolved
+    // backend and emit the diagnostic only when the effective request changes.
+    static std::mutex cache_mutex;
+    static std::unordered_map<std::string, cosmo::nn::DeviceType> cache;
+    const std::string cache_key = cfg_path + "\n" + engine + "\n" + device;
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        const auto it = cache.find(cache_key);
+        if (it != cache.end()) {
+            return it->second;
+        }
+    }
+
+    cosmo::nn::DeviceType requested{};
+    const bool has_request = !IsAuto(engine) || !IsAuto(device);
+
+    // "infer_device"/"infer_engine" may both name a backend; engine wins when
+    // both are explicit.
+    const auto& explicit_name = !IsAuto(engine) ? engine : device;
+    if (has_request && cosmo::nn::DeviceFromName(explicit_name, &requested)) {
+        if (cosmo::nn::BackendAvailable(requested)) {
+            LOG_INFO("Inference backend: {} (requested: {})", cosmo::nn::DeviceName(requested), explicit_name);
+            {
+                std::lock_guard<std::mutex> lock(cache_mutex);
+                cache[cache_key] = requested;
+            }
+            return requested;
+        }
+        std::string reason = "unavailable";
+        for (const auto& backend : cosmo::nn::ListBackends()) {
+            if (backend.device == requested) {
+                reason = backend.detail;
+                break;
+            }
+        }
+        LOG_WARN("Requested inference backend '{}' is unavailable ({}); falling back to auto",
+                 explicit_name, reason);
+    }
+
+    const auto resolved = cosmo::nn::FirstAvailable(
+        {cosmo::nn::DEVICE_CUDA, cosmo::nn::DEVICE_ROCM, cosmo::nn::DEVICE_MIGRAPHX,
+         cosmo::nn::DEVICE_VITISAI, cosmo::nn::DEVICE_OPENVINO},
+        CompileTimeBackend());
+    LOG_INFO("Inference backend: {} (auto)", cosmo::nn::DeviceName(resolved));
+    {
+        std::lock_guard<std::mutex> lock(cache_mutex);
+        cache[cache_key] = resolved;
+    }
+    return resolved;
 }
 
 cosmo::nn::DataFormat GetDataFormatType() {
@@ -51,60 +157,30 @@ util::ErrorEnum ConvertImagesToBlobs(const std::vector<VideoFramePtr>& images,
             return util::ErrorEnum::InvalidParam;
 
 #ifdef COSMO_NN_USE_HOST_BACKEND
-        // CPU backend: CpuResizeNode/CpuNormalizeNode expect packed BGR/RGB (NHWC)
-        // input, but DecodeJpeg() on CPU produces I420 (YUV420P planar) format.
-        // Convert I420 to packed BGR before wrapping in a self-allocating blob.
+        // Host backend: keep I420 planar memory and let CpuResizeNode perform a
+        // single sws_scale YUV420P -> 640x640 BGR pass. Converting the full
+        // 1080p frame to packed BGR first doubles the pixel work and was the
+        // dominant detector-side CPU cost under multi-channel load.
         if (image->GetPixelFormat() == media::PixelFormat::PIXEL_I420) {
             int w = static_cast<int>(image->GetWidth());
             int h = static_cast<int>(image->GetHeight());
 
-            cosmo::nn::BlobDesc bgr_desc;
-            bgr_desc.data_format  = GetDataFormatType();
-            bgr_desc.image_format = GetImageFormatType();  // IMAGE_BGR
-            bgr_desc.data_type    = cosmo::nn::DataType::DATA_TYPE_UINT8;
-            bgr_desc.dims         = {1, h, w, 3};
-            bgr_desc.device_type  = GetDeviceType();
+            cosmo::nn::BlobDesc desc;
+            desc.data_format  = GetDataFormatType();
+            desc.image_format = cosmo::nn::ImageFormat::IMAGE_I420;
+            desc.data_type    = cosmo::nn::DataType::DATA_TYPE_UINT8;
+            desc.dims         = {1, h, w, 3};
+            desc.device_type  = GetDeviceType();
 
-            // Blob owns its memory so data stays alive during inference
-            auto bgr_blob = std::make_shared<cosmo::nn::Blob>(bgr_desc, true);
-            auto* src     = image->GetData();
-            auto* dst     = static_cast<uint8_t*>(bgr_blob->GetHandle().base);
-            if (!src || !dst)
+            auto blob = std::make_shared<cosmo::nn::Blob>(desc);
+            cosmo::nn::BlobHandle handle;
+            handle.base = image->GetData();
+            if (!handle.base)
                 return util::ErrorEnum::InvalidParam;
-
-            // I420 plane pointers: Y[w*h], U[w*h/4], V[w*h/4]
-            const uint8_t* yp = src;
-            const uint8_t* up = src + w * h;
-            const uint8_t* vp = up + (w / 2) * (h / 2);
-
-            auto clamp8 = [](int v) -> uint8_t {
-                return static_cast<uint8_t>(v < 0 ? 0 : (v > 255 ? 255 : v));
-            };
-
-            for (int row = 0; row < h; row++) {
-                for (int col = 0; col < w; col++) {
-                    int yv = yp[row * w + col];
-                    int uv = up[(row / 2) * (w / 2) + (col / 2)];
-                    int vv = vp[(row / 2) * (w / 2) + (col / 2)];
-
-                    // BT.601 YUV -> RGB
-                    int c = yv - 16;
-                    int d = uv - 128;
-                    int e = vv - 128;
-
-                    int r = (298 * c + 409 * e + 128) >> 8;
-                    int g = (298 * c - 100 * d - 208 * e + 128) >> 8;
-                    int b = (298 * c + 516 * d + 128) >> 8;
-
-                    int idx      = (row * w + col) * 3;
-                    dst[idx + 0] = clamp8(b);  // B
-                    dst[idx + 1] = clamp8(g);  // G
-                    dst[idx + 2] = clamp8(r);  // R
-                }
-            }
-
-            LOG_DEBUG("ConvertImagesToBlobs: I420 {}x{} -> BGR for CPU pipeline", w, h);
-            blobs.push_back(bgr_blob);
+            blob->SetBlobDesc(desc);
+            blob->SetHandle(handle);
+            LOG_DEBUG("ConvertImagesToBlobs: wrap I420 {}x{} for fused resize", w, h);
+            blobs.push_back(blob);
             continue;
         }
 #endif

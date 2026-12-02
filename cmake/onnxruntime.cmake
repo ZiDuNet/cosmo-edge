@@ -6,7 +6,14 @@
 #   tar xzf onnxruntime-linux-x64-1.26.0.tgz
 #   mv onnxruntime-linux-x64-1.26.0 3rd/onnxruntime
 
-set(ORT_ROOT_DIR ${CMAKE_SOURCE_DIR}/3rd/onnxruntime-linux-x64-1.26.0)
+set(_cosmo_ort_default "${CMAKE_SOURCE_DIR}/3rd/onnxruntime-linux-x64-1.26.0")
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rd/onnxruntime-gpu-1.26.0/lib/libonnxruntime.so")
+    set(_cosmo_ort_default "${CMAKE_SOURCE_DIR}/3rd/onnxruntime-gpu-1.26.0")
+endif()
+
+set(COSMO_ORT_ROOT_DIR "${_cosmo_ort_default}" CACHE PATH
+    "ONNX Runtime package root (CPU or GPU distribution)")
+set(ORT_ROOT_DIR ${COSMO_ORT_ROOT_DIR})
 set(ORT_HEADERS ${ORT_ROOT_DIR}/include)
 set(ORT_LIB ${ORT_ROOT_DIR}/lib/libonnxruntime.so)
 
@@ -21,3 +28,13 @@ install(DIRECTORY ${ORT_ROOT_DIR}/lib/
     FILES_MATCHING
         PATTERN "*so*"
 )
+
+# CUDA/cuDNN runtime libraries are only needed by the GPU distribution. Keep
+# them beside libonnxruntime.so so an installed package is self-contained.
+if(EXISTS "${CMAKE_SOURCE_DIR}/3rd/cuda-libs/lib")
+    install(DIRECTORY "${CMAKE_SOURCE_DIR}/3rd/cuda-libs/lib/"
+        DESTINATION lib
+        FILES_MATCHING
+            PATTERN "*so*"
+    )
+endif()

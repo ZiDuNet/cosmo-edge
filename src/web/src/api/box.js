@@ -123,6 +123,12 @@ const system = {
       data,
     })
   },
+  boxRollback(data = {}) {
+    return request({ url: '/gtw/cwai/System/Rollback', method: 'post', data })
+  },
+  boxDiagnostics() {
+    return request({ url: '/gtw/cwai/System/Diagnostics', method: 'post', data: {} })
+  },
   // 升级
   boxSystemUpgrade(data) {
     return request({
@@ -513,9 +519,142 @@ export default {
     })
   },
 
+  boxSetEventReview(data) {
+    return request({
+      url: '/gtw/cwai/Event/SetReview',
+      method: 'post',
+      data
+    })
+  },
+
+  notificationPage(data = {}) {
+    return request({ url: '/gtw/cwai/Event/NotificationPage', method: 'post', data, silentError: true })
+  },
+
+  notificationUnread() {
+    return request({ url: '/gtw/cwai/Event/NotificationUnread', method: 'post', data: {}, silentError: true })
+  },
+
+  notificationMarkRead(ids) {
+    return request({ url: '/gtw/cwai/Event/NotificationMarkRead', method: 'post', data: { ids } })
+  },
+
+  notificationMarkAllRead() {
+    return request({ url: '/gtw/cwai/Event/NotificationMarkAllRead', method: 'post', data: {} })
+  },
+
+  notificationClear() {
+    return request({ url: '/gtw/cwai/Event/NotificationClear', method: 'post', data: {} })
+  },
+
+  notificationOverview(data = {}) {
+    return request({ url: '/gtw/cwai/Event/NotificationOverview', method: 'post', data })
+  },
+
+  notificationChannels() {
+    return request({ url: '/gtw/cwai/Event/NotificationChannelList', method: 'post', data: {} })
+  },
+
+  notificationSaveChannel(data) {
+    return request({ url: '/gtw/cwai/Event/NotificationChannelSave', method: 'post', data })
+  },
+
+  notificationDeleteChannel(id) {
+    return request({ url: '/gtw/cwai/Event/NotificationChannelDelete', method: 'post', data: { id } })
+  },
+
+  notificationPolicies() {
+    return request({ url: '/gtw/cwai/Event/NotificationPolicyList', method: 'post', data: {} })
+  },
+
+  notificationSavePolicy(data) {
+    return request({ url: '/gtw/cwai/Event/NotificationPolicySave', method: 'post', data })
+  },
+
+  notificationDeletePolicy(taskId) {
+    return request({ url: '/gtw/cwai/Event/NotificationPolicyDelete', method: 'post', data: { taskId } })
+  },
+
+  notificationDeliveries(data = {}) {
+    return request({ url: '/gtw/cwai/Event/NotificationDeliveryPage', method: 'post', data })
+  },
+
   getChannelList(data) {
     return request({
       url: '/gtw/cwai/camera/page',
+      method: 'post',
+      data
+    })
+  },
+
+  getCameraRuntimeStatus(data) {
+    return request({
+      url: '/gtw/cwai/Camera/RuntimeStatus',
+      method: 'post',
+      data
+    })
+  },
+
+  getCameraRuntimeStatusPage(data) {
+    return request({
+      url: '/gtw/cwai/Camera/RuntimeStatusPage',
+      method: 'post',
+      data
+    })
+  },
+
+  runCameraSelfCheck(data) {
+    return request({
+      url: '/gtw/cwai/Camera/SelfCheck',
+      method: 'post',
+      data,
+      timeout: 120000
+    })
+  },
+
+  getCameraGroups() {
+    return request({
+      url: '/gtw/cwai/CameraGroup/List',
+      method: 'post',
+      data: {}
+    })
+  },
+
+  addCameraGroup(data) {
+    return request({
+      url: '/gtw/cwai/CameraGroup/Add',
+      method: 'post',
+      data
+    })
+  },
+
+  updateCameraGroup(data) {
+    return request({
+      url: '/gtw/cwai/CameraGroup/Update',
+      method: 'post',
+      data
+    })
+  },
+
+  deleteCameraGroup(data) {
+    return request({
+      url: '/gtw/cwai/CameraGroup/Delete',
+      method: 'post',
+      data
+    })
+  },
+
+  assignCameraGroup(data) {
+    return request({
+      url: '/gtw/cwai/CameraGroup/Assign',
+      method: 'post',
+      data
+    })
+  },
+
+  sortCameraGroups(data) {
+    return request({
+      url: '/gtw/cwai/CameraGroup/Sort',
       method: 'post',
       data
     })
@@ -535,6 +674,32 @@ export default {
       url: '/gtw/cwai/System/QueryHardwareResource',
       method: 'get'
     })
+  },
+  // 顶部全局实时指标：网络累计字节、解码/推理/处理帧计数
+  queryRuntimeMetrics() {
+    return request({
+      url: '/gtw/cwai/System/QueryRuntimeMetrics',
+      method: 'post',
+      data: {},
+      silentError: true
+    })
+  },
+  // 全局推理调度器：读取或更新 worker 预算
+  inferenceScheduler(data = {}) {
+    return request({
+      url: '/gtw/cwai/System/InferenceScheduler',
+      method: 'post',
+      data
+    })
+  },
+  listUsers() {
+    return request({ url: '/gtw/cwai/Auth/User/List', method: 'post', data: {} })
+  },
+  saveUser(data) {
+    return request({ url: '/gtw/cwai/Auth/User/Save', method: 'post', data })
+  },
+  deleteUser(data) {
+    return request({ url: '/gtw/cwai/Auth/User/Delete', method: 'post', data })
   },
 
   // 流量算法列表查询

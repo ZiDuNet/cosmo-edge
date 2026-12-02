@@ -2,6 +2,9 @@
 
 #include "flow/classify/AiClassifierBase.h"
 
+#include <algorithm>
+#include <cmath>
+
 #include "flow/common/AlgDataRecord.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelPathMapping.h"
@@ -47,17 +50,16 @@ bool AiClassifierBase::AiSdkInit() {
         return false;
     }
     LOG_INFO("{}cfgPath:{}, modelPath:{}", log_tag_, cfg_path, model_path);
-    classifier_ = std::make_shared<AiClassifierUnify>(alg_code_, cfg_path, model_path);
-    auto ai_ret = classifier_->Init();
-    if (util::ErrorEnum::Success != ai_ret) {
+    classifier_ = AiClassifierUnify::AcquireShared(alg_code_, cfg_path, model_path);
+    if (!classifier_) {
         classifier_.reset();
         classifier_   = nullptr;
-        action_status = ai_ret;
-        LOG_WARN("{}[{} {} {}] Sdk Init Failed code:{}", log_tag_, GetTaskId(), GetName(), uuid, ai_ret);
+        action_status = util::ErrorEnum::AI_INST_NOTCREATED;
+        LOG_WARN("{}[{} {} {}] Sdk Init Failed", log_tag_, GetTaskId(), GetName(), uuid);
         return false;
     }
     action_status = util::ErrorEnum::AI_INST_CREATED;
-    LOG_INFO("{}[{} {} {}] Init Sdk", log_tag_, GetTaskId(), GetName(), uuid);
+    LOG_INFO("{}[{} {} {}] Init Sdk (shared)", log_tag_, GetTaskId(), GetName(), uuid);
     return true;
 }
 
@@ -122,18 +124,16 @@ std::vector<DataDetTrackClassify> AiClassifierBase::GetHistory(const std::string
 }
 
 void AiClassifierBase::SetProcQueSize() {
-    size_t que_max_size  = 64;
-    size_t que_size_base = 10;
-    auto que_in_fps      = data_queue->GetInFps();
-    if (que_in_fps <= 5.5f) {
-        que_max_size = que_size_base * 2 * media::kQueueSizeCoefficient;
-    } else if (que_in_fps <= 10.5f) {
-        que_max_size = que_size_base * 5 * media::kQueueSizeCoefficient;
-    } else {
-        que_max_size = que_size_base * 10 * media::kQueueSizeCoefficient;
-    }
-
-    data_queue->SetMaxSize(que_max_size);
+    // Classifiers are per-channel and process at the business frame rate.
+    // Keep about one second of slack; the previous 20/50 oscillation could
+    // pin dozens of full-resolution source frames during a short stall.
+    constexpr float kQueueBufferSeconds = 0.5f;
+    constexpr size_t kMinQueueDepth     = 3;
+    constexpr size_t kMaxQueueDepth     = 4;
+    const float queue_in_fps            = data_queue->GetInFps();
+    const auto target_depth =
+        static_cast<size_t>(std::ceil(std::max(0.0f, queue_in_fps) * kQueueBufferSeconds));
+    data_queue->SetMaxSize(std::clamp(target_depth, kMinQueueDepth, kMaxQueueDepth));
 }
 
 void AiClassifierBase::run() {

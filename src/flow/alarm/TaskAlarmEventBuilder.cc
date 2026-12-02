@@ -19,6 +19,7 @@
 #include "service/event/IAlarmRecordService.h"
 #include "service/event/IEventNotifier.h"
 #include "service/event/LayaReviewStore.h"
+#include "service/event/NotificationInboxStore.h"
 #include "service/infra/ILinkageService.h"
 #include "service/system/IConfigReadService.h"
 #include "util/JsonStructUtil.h"
@@ -33,14 +34,42 @@ static constexpr const char* kTag = "TaskAlarm ";
 
 namespace cosmo {
 
+namespace {
+    void PersistNotificationInbox(const CMsgOnEventsReq& eventData) {
+        service::NotificationItem item;
+        item.id        = eventData.messageId;
+        item.type      = "alarm";
+        item.level     = 1;
+        item.title     = eventData.algorithmName.empty() ? eventData.algorithmCode : eventData.algorithmName;
+        item.taskId    = eventData.taskId;
+        item.channelId = eventData.videoChannelId;
+        item.channelName     = eventData.channelName;
+        item.algorithmCode   = eventData.algorithmCode;
+        item.areaName        = eventData.areaName;
+        item.detectedPicture = eventData.detectedPicture;
+        item.fullPicture     = eventData.fullPicture;
+        item.video           = eventData.video;
+        item.timestamp       = eventData.itimestamp;
+        if (item.title.empty()) {
+            item.title = "检测事件";
+        }
+        service::NotificationInboxStore::Instance().Add(item);
+    }
+}  // namespace
+
 // ---------------------------------------------------------------------------
 // Area-level filtering is evaluated once for a same-frame alarm batch.
 // ---------------------------------------------------------------------------
 bool TaskAlarm::ShouldFilterAreaAlarm(const chrono::steady_clock::time_point& now, const AreaIdData& areaData,
                                       MsgRecAlarm& recAlarmData) {
+    // Area alarms (for example "any person present") otherwise re-fire on every
+    // processed frame because their template has no param.alarmInterval. Fall
+    // back to the per-target interval so one scene does not flood the event
+    // store and notification channel.
+    const int interval = m_param.alarmInterval > 0 ? m_param.alarmInterval : m_param.targetAlarmInterval;
     if (m_alarmCount > 0) {
-        if ((areaData.haveReport) && (m_param.alarmInterval > 0) &&
-            (now - areaData.lastAlarmTime < chrono::milliseconds(m_param.alarmInterval * 1000))) {
+        if ((areaData.haveReport) && (interval > 0) &&
+            (now - areaData.lastAlarmTime < chrono::milliseconds(interval * 1000))) {
             recAlarmData.filterAlarmInterval = true;
             m_overviewRecInst.OverviewRecordFrame(recAlarmData);
             return true;
@@ -50,7 +79,7 @@ bool TaskAlarm::ShouldFilterAreaAlarm(const chrono::steady_clock::time_point& no
 }
 
 // Target-level filtering remains independent inside a batch.
-bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit,
+bool TaskAlarm::ShouldFilterTargetAlarm(const AlgDataPtr& algData, DataAlarmUnit& alarmUnit,
                                         const chrono::steady_clock::time_point& now, AlarmIdData& idData,
                                         MsgRecAlarm& recAlarmData, TaskAlarmSuppression* stagedSuppression) {
     if (!service::VisualRunsActive(alarm::VisualRuns(alarmUnit)))
@@ -225,6 +254,7 @@ void TaskAlarm::FillEventProperty(CMsgOnEventsReq& eventData, AlgDataPtr& algDat
         eventData.property.machineMaterial.groupName    = alarmUnit.matchInfo.group_name;
         eventData.property.machineMaterial.matchId      = alarmUnit.matchInfo.match_id;
         eventData.property.machineMaterial.matchDegree  = alarmUnit.matchInfo.match_degree;
+        eventData.property.machineMaterial.similarity   = alarmUnit.matchInfo.similarity;
         eventData.property.machineMaterial.baseImageUrl = alarmUnit.matchInfo.base_image_url;
     } else if (OnEventsPropertyType::WorkClothesRecognition == m_propertyType) {
         eventData.bHaveProperty                                = true;
@@ -233,6 +263,7 @@ void TaskAlarm::FillEventProperty(CMsgOnEventsReq& eventData, AlgDataPtr& algDat
         eventData.property.workClothesRecognition.groupName    = alarmUnit.matchInfo.group_name;
         eventData.property.workClothesRecognition.matchId      = alarmUnit.matchInfo.match_id;
         eventData.property.workClothesRecognition.matchDegree  = alarmUnit.matchInfo.match_degree;
+        eventData.property.workClothesRecognition.similarity   = alarmUnit.matchInfo.similarity;
         eventData.property.workClothesRecognition.baseImageUrl = alarmUnit.matchInfo.base_image_url;
     } else if (OnEventsPropertyType::Vehicle == m_propertyType) {
         eventData.bHaveProperty = true;
@@ -255,7 +286,9 @@ void TaskAlarm::FillEventProperty(CMsgOnEventsReq& eventData, AlgDataPtr& algDat
         eventData.property.vehicle.plateSrc = alarmUnit.ocrString;
         size_t wordSize                     = 0;
         if (!ValidatePlate(alarmUnit.ocrString, eventData.property.vehicle.plate, wordSize)) {
-            eventData.property.vehicle.plate = alarmUnit.ocrString;
+            // Never persist an unvalidated OCR fragment as a plate. Keep the
+            // raw text in plateSrc for diagnostics only.
+            eventData.property.vehicle.plate.clear();
         }
 
         HandBodyPicture(eventData, alarmUnit, idData);
@@ -278,6 +311,7 @@ void TaskAlarm::DispatchAlarmEvent(CMsgOnEventsReq& eventData) {
         if (!((OnEventsPropertyType::CountNumber == m_propertyType) ||
               (OnEventsPropertyType::Car == m_propertyType) ||
               (OnEventsPropertyType::People == m_propertyType))) {
+            PersistNotificationInbox(eventData);
             service::ServiceRegistry::Instance().Get<cosmo::service::IEventNotifier>().WebSocketEventPush(
                 eventData);
         }
@@ -319,6 +353,7 @@ void TaskAlarm::DispatchAlarmEvent(CMsgOnEventsReq& eventData) {
     if (!((OnEventsPropertyType::CountNumber == m_propertyType) ||
           (OnEventsPropertyType::Car == m_propertyType) ||
           (OnEventsPropertyType::People == m_propertyType))) {
+        PersistNotificationInbox(eventData);
         service::ServiceRegistry::Instance().Get<cosmo::service::IEventNotifier>().WebSocketEventPush(
             eventData);
     }
@@ -414,9 +449,9 @@ bool TaskAlarm::FillAlarmData(AlgDataPtr algData) {
         alarm::AlarmBatchIndices acceptedIndices;
         acceptedIndices.reserve(batch.size());
         for (const auto index : batch) {
-            const auto& alarmUnit = alarmData->alarms[index];
-            auto recAlarmData     = makeRecAlarmData(alarmUnit);
-            auto& idData          = targetState(alarmUnit.trackId);
+            auto& alarmUnit   = alarmData->alarms[index];
+            auto recAlarmData = makeRecAlarmData(alarmUnit);
+            auto& idData      = targetState(alarmUnit.trackId);
             if (!ShouldFilterTargetAlarm(algData, alarmUnit, now, idData, recAlarmData,
                                          hasVisualRuns ? &stagedSuppression : nullptr)) {
                 acceptedIndices.push_back(index);
@@ -589,7 +624,7 @@ bool TaskAlarm::EventRecord(CMsgOnEventsReq& eventData) {
         if (OnEventsPropertyType::Face == eventData.property.type) {
             alarmRecordUnit.libPersionName   = eventData.property.recognition.matchName;
             alarmRecordUnit.libPersionNumber = eventData.property.recognition.personCode;
-            alarmRecordUnit.libFacesID       = eventData.property.recognition.matchId;
+            alarmRecordUnit.libFacesID       = eventData.property.recognition.groupId;
         } else if (OnEventsPropertyType::Vehicle == eventData.property.type) {
             alarmRecordUnit.propStr          = eventData.property.vehicle.plate;
             alarmRecordUnit.propColor        = eventData.property.vehicle.vehicleColor;
@@ -606,16 +641,24 @@ bool TaskAlarm::EventRecord(CMsgOnEventsReq& eventData) {
             uint64_t hour = atol(eventData.property.people.time.c_str());
             int enterNum  = eventData.property.people.enterOrgNum;
             int leaveNum  = eventData.property.people.leaveOrgNum;
-            service::ServiceRegistry::Instance().Get<service::IAlarmRecordService>().InsertPassFlow(
-                eventData.videoChannelId, eventData.algorithmId, hour, enterNum, leaveNum);
-            return false;
+            if (enterNum != 0 || leaveNum != 0) {
+                service::ServiceRegistry::Instance().Get<service::IAlarmRecordService>().InsertPassFlow(
+                    eventData.videoChannelId, eventData.algorithmId, hour, enterNum, leaveNum);
+                // Pass-flow crossings are high-frequency counters. Keep them in
+                // t_passengerflow only; storing every crossing in the event
+                // table would make 50-channel deployments write millions of
+                // rows per day.
+                return false;
+            }
         } else if (OnEventsPropertyType::Car == eventData.property.type) {
             uint64_t hour = atol(eventData.property.car.time.c_str());
             int enterNum  = eventData.property.car.enterOrgNum;
             int leaveNum  = eventData.property.car.leaveOrgNum;
-            service::ServiceRegistry::Instance().Get<service::IAlarmRecordService>().InsertPassFlow(
-                eventData.videoChannelId, eventData.algorithmId, hour, enterNum, leaveNum);
-            return false;
+            if (enterNum != 0 || leaveNum != 0) {
+                service::ServiceRegistry::Instance().Get<service::IAlarmRecordService>().InsertPassFlow(
+                    eventData.videoChannelId, eventData.algorithmId, hour, enterNum, leaveNum);
+                return false;
+            }
         }
         (void)util::EncodeJson(eventData.property, alarmRecordUnit.property);
     }

@@ -542,7 +542,10 @@ namespace {
                     Require(assigned.insert(role).second, "DUPLICATE_ARTIFACT_ROLE");
                     const auto ext = fs::path(name).extension().string();
                     Require(ext == ".onnx" || ext == ".bmodel" || ext == ".rknn" || ext == ".rkllm" ||
-                                ext == ".txt" || ext == ".json",
+                                ext == ".xml" || ext == ".bin" || ext == ".pt" || ext == ".pth" ||
+                                ext == ".engine" || ext == ".plan" || ext == ".txt" || ext == ".json" ||
+                                ext == ".yaml" || ext == ".yml" || ext == ".labels" || ext == ".names" ||
+                                ext == ".csv",
                             "UNSUPPORTED_MODEL_FILE");
                     if (role != "vocab" && role != "tokenizer" && role != "characters") {
                         Require((NativeRuntime() == "onnx" && ext == ".onnx") ||

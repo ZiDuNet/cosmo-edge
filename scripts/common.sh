@@ -111,6 +111,9 @@ render_runtime_template() {
         line="${line%$'\r'}"
         line="${line//@COSMO_DATA_DIR@/${COSMO_DATA_DIR}}"
         line="${line//@COSMO_APP_DATA_DIR@/${COSMO_APP_DATA_DIR}}"
+        line="${line//@COSMO_WEB_PORT@/${COSMO_WEB_PORT:-80}}"
+        line="${line//@COSMO_HTTP_PORT@/${COSMO_HTTP_PORT:-8000}}"
+        line="${line//@COSMO_WEBSOCKET_PORT@/${COSMO_WEBSOCKET_PORT:-9000}}"
         line="${line//@COSMO_GB28181_ENABLED@/${COSMO_GB28181_ENABLED}}"
         line="${line//@COSMO_GB28181_CANDIDATE@/${COSMO_GB28181_CANDIDATE}}"
         line="${line//@COSMO_GB28181_SIP_PORT@/${COSMO_GB28181_SIP_PORT}}"
@@ -145,6 +148,23 @@ render_runtime_configs() {
     rm -rf -- "$COSMO_RUNTIME_NGINX_PREFIX"
     mkdir -p "$COSMO_RUNTIME_NGINX_PREFIX"
     cp -a -- "${nginx_template_prefix}/." "${COSMO_RUNTIME_NGINX_PREFIX}/"
+    mkdir -p "${COSMO_RUNTIME_NGINX_PREFIX}/logs"
+    local nginx_conf_dir="${COSMO_RUNTIME_NGINX_PREFIX}/conf"
+    : >"${nginx_conf_dir}/lua.conf"
+    local nginx_lua_path="${COSMO_NGINX_LUA_PATH:-}"
+    if [ -z "$nginx_lua_path" ] && [ -n "${COSMO_NGINX_BIN:-}" ]; then
+        local nginx_real
+        nginx_real="$(readlink -f "$COSMO_NGINX_BIN" 2>/dev/null || printf '%s' "$COSMO_NGINX_BIN")"
+        local nginx_lua_dir
+        nginx_lua_dir="$(dirname "$nginx_real")/../lib/lua"
+        if [ -f "${nginx_lua_dir}/resty/core.lua" ]; then
+            nginx_lua_path="$nginx_lua_dir"
+        fi
+    fi
+    if [ -n "$nginx_lua_path" ]; then
+        printf 'lua_package_path "%s/?.lua;;";\n' "$nginx_lua_path" \
+            >"${nginx_conf_dir}/lua.conf"
+    fi
     render_runtime_template \
         "${nginx_template_prefix}/conf/nginx.conf" \
         "$COSMO_RUNTIME_NGINX_CONF"

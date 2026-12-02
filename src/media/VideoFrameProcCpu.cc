@@ -4,9 +4,13 @@
 #include "media/VideoFrameProcCpu.h"
 
 #include <algorithm>
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <string>
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,9 +68,34 @@ namespace media {
                 return nullptr;
             }
 
-            const bool dst_bgr   = (dst_fmt == PixelFormat::PIXEL_BGR8);
-            const bool converted = dst_bgr ? detail::I420ToPacked<true>(yuv, out, w, h)
-                                           : detail::I420ToPacked<false>(yuv, out, w, h);
+            const bool dst_bgr = (dst_fmt == PixelFormat::PIXEL_BGR8);
+
+            // sws_scale is SIMD optimized and replaces the previous scalar
+            // per-pixel conversion. Keep the BT.601 limited-range mapping
+            // (16..235 -> 0..255) used by the existing CPU pipeline.
+            bool converted = false;
+            auto* sws_ctx  = sws_getContext(w, h, AV_PIX_FMT_YUV420P, w, h,
+                                           dst_bgr ? AV_PIX_FMT_BGR24 : AV_PIX_FMT_RGB24,
+                                           SWS_FAST_BILINEAR, nullptr, nullptr, nullptr);
+            if (sws_ctx != nullptr) {
+                const int* coefficients = sws_getCoefficients(SWS_CS_ITU601);
+                sws_setColorspaceDetails(sws_ctx, coefficients, 1, coefficients, 0, 0, 1 << 16,
+                                         static_cast<int>(1.0f * (1 << 16)));
+
+                const uint8_t* src_planes[3] = {yuv, yuv + w * h,
+                                                yuv + w * h + (w / 2) * (h / 2)};
+                int src_strides[3]           = {w, w / 2, w / 2};
+                uint8_t* dst_planes[1]       = {out};
+                int dst_strides[1]           = {w * 3};
+                const int scaled = sws_scale(sws_ctx, src_planes, src_strides, 0, h, dst_planes, dst_strides);
+                sws_freeContext(sws_ctx);
+                converted = scaled == h;
+            }
+
+            if (!converted) {
+                converted = dst_bgr ? detail::I420ToPacked<true>(yuv, out, w, h)
+                                    : detail::I420ToPacked<false>(yuv, out, w, h);
+            }
             if (!converted)
                 return nullptr;
 
@@ -386,6 +415,57 @@ namespace media {
         return result;
     }
 
+    namespace {
+        // Fixed-point 16.16 bilinear scaler for one 8-bit plane. Endpoints are
+        // aligned to (0,0) and (src-1,dst-1) so the image is not shifted.
+        void ScalePlaneBilinear(const uint8_t* src, int src_w, int src_h, int src_stride, uint8_t* dst,
+                                int dst_w, int dst_h, int dst_stride) {
+            if (!src || !dst || src_w <= 0 || src_h <= 0 || dst_w <= 0 || dst_h <= 0) {
+                return;
+            }
+            if (src_w == dst_w && src_h == dst_h) {
+                const int row_bytes = std::min(src_stride, dst_stride);
+                for (int y = 0; y < dst_h; ++y) {
+                    std::memcpy(dst + static_cast<size_t>(y) * dst_stride,
+                                src + static_cast<size_t>(y) * src_stride, row_bytes);
+                }
+                return;
+            }
+
+            const uint32_t x_step =
+                dst_w > 1 ? static_cast<uint32_t>((static_cast<uint64_t>(src_w - 1) << 16) / (dst_w - 1)) : 0;
+            const uint32_t y_step =
+                dst_h > 1 ? static_cast<uint32_t>((static_cast<uint64_t>(src_h - 1) << 16) / (dst_h - 1)) : 0;
+
+            for (int y = 0; y < dst_h; ++y) {
+                const uint32_t sy_fixed = static_cast<uint32_t>(y) * y_step;
+                const int sy            = static_cast<int>(sy_fixed >> 16);
+                const int sy1           = std::min(sy + 1, src_h - 1);
+                const uint32_t wy1      = sy_fixed & 0xFFFF;
+                const uint32_t wy0      = 65536 - wy1;
+                const uint8_t* row0     = src + static_cast<size_t>(sy) * src_stride;
+                const uint8_t* row1     = src + static_cast<size_t>(sy1) * src_stride;
+                uint8_t* out            = dst + static_cast<size_t>(y) * dst_stride;
+
+                for (int x = 0; x < dst_w; ++x) {
+                    const uint32_t sx_fixed = static_cast<uint32_t>(x) * x_step;
+                    const int sx            = static_cast<int>(sx_fixed >> 16);
+                    const int sx1           = std::min(sx + 1, src_w - 1);
+                    const uint32_t wx1      = sx_fixed & 0xFFFF;
+                    const uint32_t wx0      = 65536 - wx1;
+
+                    const uint32_t top = static_cast<uint32_t>(row0[sx]) * wx0 +
+                                         static_cast<uint32_t>(row0[sx1]) * wx1;
+                    const uint32_t bottom = static_cast<uint32_t>(row1[sx]) * wx0 +
+                                            static_cast<uint32_t>(row1[sx1]) * wx1;
+                    out[x] = static_cast<uint8_t>((static_cast<uint64_t>(top) * wy0 +
+                                                   static_cast<uint64_t>(bottom) * wy1) >>
+                                                  32);
+                }
+            }
+        }
+    }  // namespace
+
     VideoFramePtr VideoFrameProcCpu::Resize(VideoFramePtr src, int dst_height, int dst_width) {
         if (dst_height <= 0 || dst_width <= 0) {
             LOG_ERRO("Resize() - invalid dimensions {}x{}", dst_width, dst_height);
@@ -402,32 +482,52 @@ namespace media {
         auto src_w = static_cast<int>(src->GetWidth());
         auto src_h = static_cast<int>(src->GetHeight());
 
-        auto* sws_ctx = sws_getContext(src_w, src_h, AV_PIX_FMT_YUV420P, dst_width, dst_height,
-                                       AV_PIX_FMT_YUV420P, SWS_BILINEAR, nullptr, nullptr, nullptr);
-        if (!sws_ctx) {
-            LOG_ERRO("{}", "Resize() - sws_getContext failed");
-            return nullptr;
-        }
-
         auto result = std::make_shared<VideoFrame>(dst_width, dst_height, src->GetPixelFormat(),
                                                    src->GetFrameIndex(), src->GetTimestamp());
         if (!VideoFrameValid(result)) {
-            sws_freeContext(sws_ctx);
             return nullptr;
         }
 
         auto* src_data = src->GetData();
         auto* dst_data = result->GetData();
 
-        uint8_t* src_planes[3] = {src_data, src_data + src_w * src_h, src_data + src_w * src_h * 5 / 4};
-        int src_strides[3]     = {src_w, src_w / 2, src_w / 2};
+        // YUV420P -> YUV420P scaling is done in-house: the bundled FFmpeg 4.4.6
+        // libswscale build produces corrupted chroma/luma on this exact
+        // YUV-to-YUV interpolating path (nearest-neighbour and every
+        // YUV->RGB conversion are fine). A fixed-point bilinear scaler keeps the
+        // output correct and avoids depending on that broken code path.
+        const auto* src_y = src_data;
+        const auto* src_u = src_data + static_cast<size_t>(src_w) * src_h;
+        const auto* src_v = src_u + static_cast<size_t>(src_w / 2) * (src_h / 2);
+        auto* dst_y       = dst_data;
+        auto* dst_u       = dst_data + static_cast<size_t>(dst_width) * dst_height;
+        auto* dst_v       = dst_u + static_cast<size_t>(dst_width / 2) * (dst_height / 2);
 
-        uint8_t* dst_planes[3] = {dst_data, dst_data + dst_width * dst_height,
-                                  dst_data + dst_width * dst_height * 5 / 4};
-        int dst_strides[3]     = {dst_width, dst_width / 2, dst_width / 2};
+        ScalePlaneBilinear(src_y, src_w, src_h, src_w, dst_y, dst_width, dst_height, dst_width);
+        ScalePlaneBilinear(src_u, src_w / 2, src_h / 2, src_w / 2, dst_u, dst_width / 2, dst_height / 2,
+                           dst_width / 2);
+        ScalePlaneBilinear(src_v, src_w / 2, src_h / 2, src_w / 2, dst_v, dst_width / 2, dst_height / 2,
+                           dst_width / 2);
 
-        sws_scale(sws_ctx, src_planes, src_strides, 0, src_h, dst_planes, dst_strides);
-        sws_freeContext(sws_ctx);
+        // Temporary diagnostic: dump the exact I420 bytes handed to the encoder
+        // so an incorrect scale can be told apart from an encoder defect.
+        static std::atomic<int> dump_count{0};
+        if (std::getenv("COSMO_DUMP_RESIZE") != nullptr) {
+            const int index = dump_count.fetch_add(1);
+            if (index < 2) {
+                const std::string prefix = "/tmp/resize_" + std::to_string(index);
+                if (FILE* f = std::fopen((prefix + "_src.i420").c_str(), "wb")) {
+                    std::fwrite(src_data, 1, src->GetSize(), f);
+                    std::fclose(f);
+                }
+                if (FILE* f = std::fopen((prefix + "_dst.i420").c_str(), "wb")) {
+                    std::fwrite(dst_data, 1, result->GetSize(), f);
+                    std::fclose(f);
+                }
+                LOG_INFO("Resize dump {}: src {}x{} ({} bytes) dst {}x{} ({} bytes)", prefix, src_w, src_h,
+                         src->GetSize(), dst_width, dst_height, result->GetSize());
+            }
+        }
 
         return result;
     }
@@ -908,6 +1008,12 @@ namespace media {
             return false;
         if (!IsDrawableFormat(frame->GetPixelFormat()))
             return false;
+        // Serialize the shared OSD session across preview channels.
+        osd_session_lock_.lock();
+        if (osd_frame_) {
+            LOG_WARN("{}", "BeginOSD() - previous session still active, dropping stale frame");
+            osd_frame_ = nullptr;
+        }
         osd_frame_ = frame;
         return true;
     }
@@ -1221,6 +1327,9 @@ namespace media {
 
     void VideoFrameProcCpu::EndOSD() {
         osd_frame_ = nullptr;
+        if (osd_session_lock_.owns_lock()) {
+            osd_session_lock_.unlock();
+        }
     }
 
     bool VideoFrameProcCpu::InitTextRenderer(const std::string& fontPath) {

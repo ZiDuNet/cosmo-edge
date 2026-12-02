@@ -44,9 +44,13 @@ public:
     /// @param pageNum       Page number (1-based).
     /// @param pageSize      Page size.
     /// @param total         [out] Total matching record count.
+    /// @param channelGroup  Legacy group-name filter (empty for all).
+    /// @param groupId       Group-id filter; takes precedence over channelGroup.
     /// @return Vector of matching camera device configurations.
     virtual std::vector<cosmo::MsgCameraInfo> Query(const std::string& channelName, int channelStatus,
-                                                    int pageNum, int pageSize, size_t& total) = 0;
+                                                    int pageNum, int pageSize, size_t& total,
+                                                    const std::string& channelGroup = "",
+                                                    const std::string& groupId      = "") = 0;
 };
 
 }  // namespace cosmo::service

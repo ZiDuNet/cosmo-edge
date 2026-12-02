@@ -13,6 +13,7 @@ namespace cosmo::test {
 using NamedExpectations = std::vector<std::unique_ptr<trompeloeil::expectation>>;
 
 inline void AllowTaskMutationSuccess(MockTaskService& mock, NamedExpectations& expectations) {
+    expectations.push_back(NAMED_ALLOW_CALL(mock, GetChannelInst(trompeloeil::_)).RETURN(nullptr));
     expectations.push_back(
         NAMED_ALLOW_CALL(mock, TaskCreate(trompeloeil::_, trompeloeil::_, trompeloeil::_, trompeloeil::_))
             .RETURN(cosmo::util::ErrorEnum::Success));

@@ -32,6 +32,18 @@ std::string DeviceTypeToString(DeviceType val) {
             return "CPU";
         case DEVICE_RKNN:
             return "RKNN";
+        case DEVICE_CUDA:
+            return "CUDA";
+        case DEVICE_TENSORRT:
+            return "TENSORRT";
+        case DEVICE_OPENVINO:
+            return "OPENVINO";
+        case DEVICE_ROCM:
+            return "ROCM";
+        case DEVICE_MIGRAPHX:
+            return "MIGRAPHX";
+        case DEVICE_VITISAI:
+            return "VITISAI";
         default:
             return "UNKNOWN";
     }

@@ -2,6 +2,18 @@
   <div class="overview-page">
     <div class="overview-heading">
       <h1>{{ $t('nav.home') }}</h1>
+      <button class="overview-cloud-entry" type="button" @click="$router.push('/cloudModel')">
+        <strong>AI 大模型</strong>
+        <span>巡检 · 标注 · 告警复核</span>
+      </button>
+    </div>
+    <!-- 五维运营看板 -->
+    <div class="ops-grid">
+      <div class="ops-card" v-for="card in opsCards" :key="card.key">
+        <div class="ops-card-label">{{ card.label }}</div>
+        <div class="ops-card-value">{{ card.value }}</div>
+        <div class="ops-card-detail">{{ card.detail }}</div>
+      </div>
     </div>
     <!-- 资源概览条 -->
     <div class="resource-bar">
@@ -9,6 +21,15 @@
         <div class="resource-bar-labels">
           <div class="resource-bar-title">{{ $t('home.systemResource') }}</div>
           <div class="resource-bar-subtitle">{{ $t('home.loadOverview') }}</div>
+          <div v-if="acceleratorSummary" class="resource-accelerator">
+            <span class="resource-accelerator-vendor">{{ acceleratorSummary.vendor }}</span>
+            <span class="resource-accelerator-name">{{ acceleratorSummary.name }}</span>
+            <span>{{ $t('resource.usedLabel') }} {{ acceleratorSummary.utilization }}</span>
+            <span v-if="acceleratorSummary.memory">{{ acceleratorSummary.memory }}</span>
+            <span v-if="acceleratorSummary.detail" class="resource-accelerator-detail">
+              {{ acceleratorSummary.detail }}
+            </span>
+          </div>
         </div>
         <div class="resource-bar-meta">
           <span class="resource-run-status">
@@ -197,6 +218,7 @@ import { ref, onMounted, onBeforeUnmount, getCurrentInstance, computed } from 'v
 import { useRouter } from 'vue-router'
 import { t, localeColon, currentLocale } from '@/i18n'
 import { resolveResourceAlgorithmName } from '@/utils/i18nResource'
+import { DEFAULT_LOGO, applyFavicon, persistLogoUrl } from '@/utils/branding'
 import DetailDialog from '../box/eventQuery/components/detailDialog.vue'
 import VideoFrequency from '@/components/videoPlaying265.vue'
 
@@ -213,8 +235,98 @@ const normalizePlatformName = (name) => {
 
 // ─── 资源数据（复用原有 API）───
 const resourceList = ref([])
+const resourceAccelerator = ref({})
 const resourceUpdateTime = ref('')
 let resourceTimer = null
+
+// ─── 五维运营看板 ───
+const opsStats = ref({
+  alarms: 0,
+  channelsTotal: 0,
+  channelsOnline: 0,
+  models: 0,
+  tasksRunning: 0,
+  tasksError: 0,
+  usedWorkers: 0,
+  maxWorkers: 0,
+  waiting: 0
+})
+
+const opsCards = computed(() => [
+  {
+    key: 'alarm',
+    label: '告警事件',
+    value: opsStats.value.alarms,
+    detail: '累计告警记录'
+  },
+  {
+    key: 'channel',
+    label: '视频通道',
+    value: `${opsStats.value.channelsOnline}/${opsStats.value.channelsTotal}`,
+    detail: `在线 ${opsStats.value.channelsOnline} · 离线 ${Math.max(0, opsStats.value.channelsTotal - opsStats.value.channelsOnline)}`
+  },
+  {
+    key: 'model',
+    label: '模型',
+    value: opsStats.value.models,
+    detail: '已入库模型'
+  },
+  {
+    key: 'task',
+    label: '推理任务',
+    value: opsStats.value.tasksRunning,
+    detail: `异常 ${opsStats.value.tasksError}`
+  },
+  {
+    key: 'worker',
+    label: '推理调度',
+    value: `${opsStats.value.usedWorkers}/${opsStats.value.maxWorkers || '-'}`,
+    detail: `排队 ${opsStats.value.waiting}`
+  }
+])
+
+const loadOverviewStats = async () => {
+  const results = await Promise.allSettled([
+    proxy.$API.getChannelList({ pageNum: 1, pageSize: 1000 }),
+    proxy.$API.atomicModelList({}),
+    proxy.$API.boxQueryEvent({
+      timeBegin: 0,
+      timeEnd: Date.now(),
+      pageNum: 1,
+      pageSize: 1
+    }),
+    proxy.$API.inferenceScheduler({})
+  ])
+
+  const channels = results[0].status === 'fulfilled' ? (results[0].value?.resData?.rows || []) : []
+  const modelsRes = results[1].status === 'fulfilled' ? results[1].value?.resData : null
+  const alarmRes = results[2].status === 'fulfilled' ? results[2].value?.resData : null
+  const scheduler = results[3].status === 'fulfilled' ? results[3].value?.resData : null
+
+  let taskRunning = 0
+  let taskError = 0
+  channels.forEach(channel => {
+    ;(channel.taskList || []).forEach(task => {
+      if (task.status === 1) taskRunning += 1
+      if (task.status === 2 || task.status === -1) taskError += 1
+    })
+  })
+
+  const modelRows = Array.isArray(modelsRes)
+    ? modelsRes
+    : (modelsRes?.rows || modelsRes?.list || [])
+  opsStats.value = {
+    alarms: Number(alarmRes?.total || alarmRes?.totalCount || 0),
+    channelsTotal: channels.length,
+    channelsOnline: channels.filter(item => item.channelStatus === 1).length,
+    models: modelRows.length,
+    tasksRunning: taskRunning,
+    tasksError: taskError,
+    usedWorkers: Number(scheduler?.usedWorkers || 0),
+    maxWorkers: Number(scheduler?.maxWorkers || 0),
+    waiting: Number(scheduler?.waitingRequests || 0)
+  }
+}
 
 const MEMORY_KEYS = [
   'businessMemoryUtilization',
@@ -228,6 +340,8 @@ const MEMORY_KEYS = [
 const DISPLAY_RESOURCE_KEYS = [
   'cpuUtilization',
   'mergedMemoryUtilization',
+  'gpuUtilization',
+  'gpuMemoryUtilization',
   'npuUtilization',
   'eMMCUtilization',
   'packetDiscardUtilization'
@@ -237,9 +351,43 @@ const queryHardwareResource = () => {
   proxy.$API.queryHardwareResource().then((res) => {
     const { resData } = res
     resourceList.value = resData?.itemList || []
+    resourceAccelerator.value = resData?.accelerator || {}
     resourceUpdateTime.value = formatResourceTime(new Date())
   }).catch(() => {})
 }
+
+const acceleratorSummary = computed(() => {
+  const accelerator = resourceAccelerator.value || {}
+  const type = String(accelerator.acceleratorType || '')
+  if (!type || type === 'none') return null
+  const vendorMap = {
+    nvidia: 'NVIDIA',
+    amd: 'AMD',
+    intel: 'Intel',
+    rockchip: 'Rockchip',
+    sophon: 'Sophon',
+    mixed: 'GPU'
+  }
+  const utilization = accelerator.gpuusageAvailable
+    ? `${Math.round(Number(accelerator.gpuusage || 0) * 100)}%`
+    : t('resource.unavailable')
+  const totalMb = Number(accelerator.gpumemtotal || 0)
+  const availableMb = Number(accelerator.gpumemavailable || 0)
+  const formatMiB = (value) => {
+    if (!Number.isFinite(value) || value <= 0) return '--'
+    return value >= 1024 ? `${(value / 1024).toFixed(2)} GiB` : `${value.toFixed(0)} MiB`
+  }
+  return {
+    vendor: vendorMap[String(accelerator.acceleratorVendor || '').toLowerCase()] ||
+      (type === 'npu' ? 'NPU' : 'GPU'),
+    name: accelerator.acceleratorName || accelerator.gpuCapacity || '',
+    utilization,
+    memory: totalMb > 0
+      ? `${t('resource.gpuMemoryUsage')} ${formatMiB(totalMb - availableMb)} / ${formatMiB(totalMb)}`
+      : '',
+    detail: accelerator.utilizationDetail || ''
+  }
+})
 
 const displayResourceList = computed(() => {
   const itemMap = resourceList.value.reduce((map, item) => {
@@ -340,6 +488,8 @@ const getResourceName = (item) => {
     mergedMemoryUtilization: item.memoryDomain === 'system'
       ? t('resource.systemMemoryUsage')
       : t('resource.memoryUsage'),
+    gpuUtilization: t('resource.gpuUsage'),
+    gpuMemoryUtilization: t('resource.gpuMemoryUsage'),
     npuUtilization: t('resource.npuUsage'),
     eMMCUtilization: t('resource.emmcUsage'),
     packetDiscardUtilization: t('resource.packetLoss')
@@ -663,13 +813,10 @@ const getSystemConfig = async () => {
     const res = await proxy.$API.boxGetLogo({})
     const { resData } = res
     if (resData?.logoUrl) {
-      localStorage.setItem('logoUrl', resData.logoUrl)
-      const ts = Date.now()
-      const link = document.querySelector("link[rel*='icon']") || document.createElement('link')
-      link.type = 'image/x-icon'
-      link.rel = 'icon'
-      link.href = `${resData.logoUrl}?v=${ts}`
-      if (!link.parentNode) document.head.appendChild(link)
+      applyFavicon(persistLogoUrl(resData.logoUrl))
+    } else {
+      localStorage.removeItem('logoUrl')
+      applyFavicon(DEFAULT_LOGO)
     }
     if (resData?.systemName) {
       const name = normalizePlatformName(resData.systemName)
@@ -686,6 +833,7 @@ const getSystemConfig = async () => {
 onMounted(() => {
   queryHardwareResource()
   loadTaskList()
+  loadOverviewStats()
   loadRecentEvents()
   getSystemConfig()
   connectEventWs()
@@ -705,6 +853,10 @@ onBeforeUnmount(() => {
 }
 
 .overview-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   margin-bottom: 16px;
 }
 
@@ -714,6 +866,75 @@ onBeforeUnmount(() => {
   font-weight: 650;
   line-height: 1.3;
   letter-spacing: -.6px;
+}
+
+.overview-cloud-entry {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 14px;
+  border: 1px solid var(--el-border-color);
+  border-radius: 999px;
+  background: var(--el-bg-color);
+  color: var(--text-primary);
+  cursor: pointer;
+  transition: border-color .2s, box-shadow .2s;
+}
+
+.overview-cloud-entry:hover {
+  border-color: var(--el-color-primary);
+  box-shadow: 0 2px 10px rgba(64, 158, 255, .16);
+}
+
+.overview-cloud-entry strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.overview-cloud-entry span {
+  color: var(--text-secondary);
+  font-size: 12px;
+}
+
+.ops-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.ops-card {
+  min-width: 0;
+  padding: 14px 16px;
+  border: 1px solid var(--border-color);
+  border-radius: 12px;
+  background: var(--card-bg);
+}
+
+.ops-card-label {
+  font-size: 13px;
+  color: var(--text-secondary);
+}
+
+.ops-card-value {
+  margin: 6px 0 4px;
+  font-size: 24px;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.ops-card-detail {
+  font-size: 12px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 1100px) {
+  .ops-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .resource-bar {
@@ -753,6 +974,33 @@ onBeforeUnmount(() => {
   color: var(--text-secondary);
 }
 
+.resource-accelerator {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  width: 100%;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+.resource-accelerator-vendor {
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: var(--success-color);
+  background: var(--theme-success-soft, #edf6f0);
+  font-weight: 600;
+}
+
+.resource-accelerator-name {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.resource-accelerator-detail {
+  overflow-wrap: anywhere;
+}
+
 .resource-bar-meta {
   display: flex;
   align-items: center;
@@ -778,7 +1026,7 @@ onBeforeUnmount(() => {
 
 .resource-grid {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
 }
 
 .resource-item {

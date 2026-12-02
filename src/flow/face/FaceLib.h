@@ -62,7 +62,8 @@ public:
 
     // Search for most similar face
     [[nodiscard]] std::pair<FacePicPtr, float> SearchFeature(const AiFeature &feature,
-                                                             size_t *compared_count = nullptr) const;
+                                                             size_t *compared_count = nullptr,
+                                                             float *raw_distance = nullptr) const;
 
 private:
     // Load

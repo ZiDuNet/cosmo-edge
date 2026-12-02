@@ -90,6 +90,10 @@ camera::OnvifResponse MessageCameraHandler::Handle(camera::MsgOnvifSaveRecv&& da
             config.channelName = data.input.at("channelName");
             source             = config.url;
         }
+        if (data.input.contains("decoder")) {
+            config.decoder          = data.input.value("decoder", "auto");
+            config.decoderSpecified = true;
+        }
         config.url = Onvif().Save(data.input, source);
         if (camera_id.empty()) {
             std::string id;

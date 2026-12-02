@@ -39,8 +39,13 @@ util::ErrorEnum POcr::HandPic(AlgDataPtr data) {
             if (width <= 0 || height <= 0 || width > static_cast<int>(frame->GetWidth()) ||
                 height > static_cast<int>(frame->GetHeight()))
                 return util::ErrorEnum::InvalidParam;
-            image           = std::make_shared<media::VideoFrame>(width, height, frame->GetPixelFormat(),
-                                                                  frame->GetFrameIndex(), frame->GetTimestamp());
+#ifdef COSMO_NN_USE_HOST_BACKEND
+            const auto plate_format = media::PixelFormat::PIXEL_BGR8;
+#else
+            const auto plate_format = frame->GetPixelFormat();
+#endif
+            image = std::make_shared<media::VideoFrame>(width, height, plate_format, frame->GetFrameIndex(),
+                                                        frame->GetTimestamp());
             const auto warp = instance_->WarpAffine(frame, target.landmark, image);
             if (warp != util::ErrorEnum::Success)
                 return warp;

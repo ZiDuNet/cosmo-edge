@@ -6,6 +6,7 @@
 #include "service/ai/IInferPoolService.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/model/IModelPathMapping.h"
+#include "service/model/impl/ModelConfigParser.h"
 #include "util/Log.h"
 #include "util/UuidUtil.h"
 
@@ -46,6 +47,13 @@ bool AiLandmark::AiSdkInit() {
         alg_code_, cfg_path, model_path);
     if (!cfg_ret) {
         LOG_WARN("{}Get Model Configure Failed. AlgCode:{} code:{}", kTag, alg_code_, cfg_ret);
+        return false;
+    }
+    const auto model_config = service::detail::ModelConfigParser::Parse(cfg_path);
+    if (!model_config.valid || model_config.model_type != "keypoints") {
+        LOG_ERRO("{}[{} {}] landmark node requires a keypoints model, got '{}' (AlgCode:{})", kTag,
+                 task_id, uuid, model_config.model_type, alg_code_);
+        action_status = util::ErrorEnum::ParameterException;
         return false;
     }
     auto pool =

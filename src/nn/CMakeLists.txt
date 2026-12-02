@@ -10,6 +10,7 @@ endif()
 
 # ── Collect NN source files ──
 file(GLOB_RECURSE NN_ALL_SRC
+    "${NN_DIR}/backend/*.h" "${NN_DIR}/backend/*.cc"
     "${NN_DIR}/core/*.h"   "${NN_DIR}/core/*.cc"
     "${NN_DIR}/guard/*.h"  "${NN_DIR}/guard/*.cc"
     "${NN_DIR}/node/*.h"   "${NN_DIR}/node/*.cc"
@@ -43,13 +44,26 @@ if(COSMO_NN_USE_CPU_BACKEND OR COSMO_NN_USE_RKNN_BACKEND)
     list(APPEND NN_ALL_SRC ${NN_CPU_SRC} ${NN_HOST_SRC})
 endif()
 
+if(COSMO_NN_USE_CUDA_BACKEND OR COSMO_NN_USE_AMD_BACKEND)
+    file(GLOB_RECURSE NN_CUDA_SRC
+        "${NN_DIR}/device/cuda/*.h" "${NN_DIR}/device/cuda/*.cc"
+    )
+    list(APPEND NN_ALL_SRC ${NN_CUDA_SRC})
+endif()
+
+if(COSMO_NN_USE_OPENVINO_BACKEND)
+    file(GLOB_RECURSE NN_OPENVINO_SRC
+        "${NN_DIR}/device/openvino/*.h" "${NN_DIR}/device/openvino/*.cc"
+    )
+    list(APPEND NN_ALL_SRC ${NN_OPENVINO_SRC})
+endif()
+
 if(COSMO_NN_USE_RKNN_BACKEND)
     file(GLOB_RECURSE NN_RKNN_SRC
         "${NN_DIR}/device/rknn/*.h" "${NN_DIR}/device/rknn/*.cc"
     )
     list(APPEND NN_ALL_SRC ${NN_RKNN_SRC})
 endif()
-
 # ── Build cosmo_nn OBJECT library ──
 add_library(cosmo_nn OBJECT ${NN_ALL_SRC})
 
@@ -79,13 +93,16 @@ if(COSMO_NN_USE_SOPHON_BACKEND)
     target_link_libraries(cosmo_nn PRIVATE bmlib bmrt bmcv bmmodel bmvd bmvenc)
 endif()
 if(COSMO_NN_USE_CPU_BACKEND)
-    target_link_libraries(cosmo_nn PRIVATE onnxruntime)
+    target_link_libraries(cosmo_nn PRIVATE onnxruntime ffmpeg_swscale)
 endif()
 if(COSMO_NN_USE_RKNN_BACKEND)
     target_link_libraries(cosmo_nn PRIVATE rknnrt)
     if(COSMO_MEDIA_USE_ROCKCHIP_BACKEND)
         target_link_libraries(cosmo_nn PRIVATE rockchip_rga)
     endif()
+endif()
+if(COSMO_NN_USE_OPENVINO_BACKEND)
+    target_link_libraries(cosmo_nn PRIVATE openvino)
 endif()
 
 # Ensure all ExternalProject third-party targets are built before compiling NN

@@ -28,6 +28,12 @@ services:
       - video
     cap_add:
       - NET_ADMIN
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/cosmo-x86-healthcheck"]
+      interval: 30s
+      timeout: 10s
+      start_period: 90s
+      retries: 3
     sysctls:
       net.ipv4.igmp_max_memberships: "20"
 

@@ -12,6 +12,8 @@ const reasonKeys = {
   authentication_failed: 'cameraDiagnostics.authenticationFailed',
   stream_open_failed: 'cameraDiagnostics.streamOpenFailed',
   stream_read_failed: 'cameraDiagnostics.streamReadFailed',
+  stream_not_ready: 'cameraDiagnostics.streamNotReady',
+  stream_queued: 'cameraDiagnostics.streamQueued',
   resolution_unsupported: 'status.unsupportedResolution'
 }
 

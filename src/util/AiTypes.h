@@ -4,6 +4,7 @@
 #pragma once
 
 #include <cmath>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -149,6 +150,7 @@ struct AiDetectMatchHighScoreInfo {
     std::string match_id;  // Matched target ID (even if not exceeding threshold, put the target with highest
                            // similarity)
     float match_degree{-1.0};    // Similarity degree
+    float similarity{-1.0};      // Raw cosine similarity in [-1,1], -1 when unavailable
     std::string base_image_url;  // Base image URL for comparison
     std::string person_id;       // Personnel ID
     std::string person_code;     // Personnel code

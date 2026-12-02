@@ -25,6 +25,7 @@ ExternalProject_Add(
               -i ${CMAKE_CURRENT_SOURCE_DIR}/cmake/libevent-relative-rpath.patch
 
     CMAKE_ARGS
+        -DCMAKE_POLICY_VERSION_MINIMUM=3.5
         -DCMAKE_TOOLCHAIN_FILE=${CMAKE_TOOLCHAIN_FILE}
         -DCMAKE_BUILD_TYPE=${CMAKE_BUILD_TYPE}
         -DCMAKE_INSTALL_PREFIX=${EVENT_INSTALL_DIR}

@@ -76,6 +76,8 @@ BINPATH="${INSTALLPATH}/bin"
 
 export COSMO_HTTP_PORT="${COSMO_HTTP_PORT:-8000}"
 export COSMO_WEBSOCKET_PORT="${COSMO_WEBSOCKET_PORT:-9000}"
+export COSMO_WEB_PORT="${COSMO_WEB_PORT:-80}"
+export COSMO_NGINX_BIN="${COSMO_NGINX_BIN:-$(command -v nginx || true)}"
 
 if ! render_runtime_configs; then
     cosmo_log "$logTag" "Runtime config render failed" "$logFile"
@@ -96,7 +98,7 @@ fi
 cosmo_log "$logTag" "Port contract OK: ${port_contract}" "$logFile"
 
 # Check supervisor dependencies before stopping the previous release.
-PLAY_MODE="${COSMO_STREAM_PLAY_MODE:-srs}"
+PLAY_MODE="${COSMO_STREAM_PLAY_MODE:-srs-flv}"
 SUPERVISE_MEDIA=false
 case "$PLAY_MODE" in
     srs|webrtc|srs-flv|httpflv-srs)
@@ -136,17 +138,20 @@ elif [ -f "${SCRIPT_DIR}/prepare_alarm_outputs.py" ]; then
 fi
 
 # Add iptables rule (idempotent - skips if already exists)
-if hash iptables 2>/dev/null; then
+if [ "$(id -u)" -eq 0 ] && hash iptables 2>/dev/null; then
     cosmo_log "$logTag" "Ensuring iptables UDP/46000 rule..." "$logFile"
-    iptables_ensure INPUT -p udp --dport 46000 -j ACCEPT
+    iptables_ensure INPUT -p udp --dport 46000 -j ACCEPT || \
+        cosmo_log "$logTag" "WARNING: failed to add iptables rule; continuing startup" "$logFile"
 fi
 
 # Create audio symlink
 mkdir -p "${COSMO_DATA_DIR}/audioMng"
 ln -sf "${INSTALLPATH}/files/Audio/beep.ogg" "${COSMO_DATA_DIR}/audioMng/beep.ogg"
 
-if [ ! -f /etc/netplan/01-failsafe.yaml.bak ] || ! cmp -s "${INSTALLPATH}/scripts/01-failsafe.yaml.bak" /etc/netplan/01-failsafe.yaml.bak; then
-    cp -f "${INSTALLPATH}/scripts/01-failsafe.yaml.bak" /etc/netplan/
+if [ "$(id -u)" -eq 0 ] && [ -d /etc/netplan ]; then
+    if [ ! -f /etc/netplan/01-failsafe.yaml.bak ] || ! cmp -s "${INSTALLPATH}/scripts/01-failsafe.yaml.bak" /etc/netplan/01-failsafe.yaml.bak; then
+        cp -f "${INSTALLPATH}/scripts/01-failsafe.yaml.bak" /etc/netplan/
+    fi
 fi
 
 cd "${BINPATH}" || exit 1
@@ -154,7 +159,7 @@ cd "${BINPATH}" || exit 1
 # SRS streaming environment. Deployment-specific values (for example the
 # deterministic HTTP-FLV path used by the macOS Preview) take precedence over
 # these defaults.
-export COSMO_STREAM_PLAY_MODE="${COSMO_STREAM_PLAY_MODE:-srs}"
+export COSMO_STREAM_PLAY_MODE="${COSMO_STREAM_PLAY_MODE:-srs-flv}"
 export COSMO_STREAM_RTMP_BASE="${COSMO_STREAM_RTMP_BASE:-rtmp://127.0.0.1:1936/live}"
 export COSMO_STREAM_RTC_API_PORT="${COSMO_STREAM_RTC_API_PORT:-1985}"
 export COSMO_STREAM_HTTP_PORT="${COSMO_STREAM_HTTP_PORT:-18088}"

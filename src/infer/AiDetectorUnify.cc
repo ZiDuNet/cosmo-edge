@@ -5,8 +5,11 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <exception>
 #include <iterator>
+#include <string>
+#include <unordered_map>
 #include <utility>
 
 #include "infer/DetectorBatchResults.h"
@@ -22,6 +25,41 @@ namespace {
         return static_cast<uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(MetricsClock::now() - started_at).count());
     }
+
+    // Opt-in diagnostic profiler. Aggregates node timings and emits one compact
+    // report per window; disabled unless COSMO_NN_NODE_PROFILE=1.
+    class AggregatingNodeProfiler : public nn::IProfiler {
+    public:
+        void ReportNodeTime(const char* node_name, double time_ms) override {
+            auto& stat = nodes_[node_name ? node_name : "unknown"];
+            stat.count += 1;
+            stat.total_ms += time_ms;
+            if (++calls_ % kReportEvery == 0) {
+                LOG_INFO("NODE-PROFILE window calls:{}", kReportEvery);
+                for (const auto& [name, value] : nodes_) {
+                    if (value.count == 0)
+                        continue;
+                    LOG_INFO("NODE-PROFILE {:<24} count:{:<6} avg:{:.3f}ms", name, value.count,
+                             value.total_ms / static_cast<double>(value.count));
+                }
+                nodes_.clear();
+            }
+        }
+
+        void ReportGraphInfo(const char* msg) override {
+            if (msg)
+                LOG_DEBUG("NODE-PROFILE graph: {}", msg);
+        }
+
+    private:
+        static constexpr uint64_t kReportEvery = 4000;
+        struct Stat {
+            uint64_t count{0};
+            double total_ms{0.0};
+        };
+        std::unordered_map<std::string, Stat> nodes_;
+        uint64_t calls_{0};
+    };
 }  // namespace
 
 AiDetectorUnify::AiDetectorUnify(const std::string& atomic_code, const std::string& json_path,
@@ -45,8 +83,14 @@ util::ErrorEnum AiDetectorUnify::Init(std::optional<InferenceInputSize> input_si
     try {
         cosmo::nn::DefaultComponent::Options options;
         options.input_size = input_size;
+        const char* profile_env = std::getenv("COSMO_NN_NODE_PROFILE");
+        if (profile_env && std::string(profile_env) == "1") {
+            profiler_        = std::make_unique<AggregatingNodeProfiler>();
+            options.profiler = profiler_.get();
+        }
         detector_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_,
+                                                          GetDeviceType(cfg_path_));
     } catch (const std::exception& e) {
         LOG_ERRO("Init SDK Detector Failed. CfgPath:{} ModelPath:{}, {}", cfg_path_, model_path_, e.what());
         detector_.reset();

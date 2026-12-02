@@ -1,20 +1,26 @@
 #include "service/management/ManagementService.h"
 // app_init — app_init implementation.
 
+#include <algorithm>
 #include <cassert>
 #include <cstdlib>
 #include <exception>
+#include <filesystem>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 #include "RuntimePathsConfig.h"
 #include "api/ApiRouter.h"
 #include "app/AppConstants.h"
 #include "app/app_init.h"
+#include "infer/WorkerBudget.h"
 #include "media/IOsdTextRenderer.h"
 #include "media/OsdTextRenderer.h"
+#include "nn/backend/backend_registry.h"
 #include "service/ai/impl/InferPoolServiceImpl.h"
 #include "service/ai/impl/LlmInferServiceImpl.h"
 #include "service/ai/impl/NativeVisualBackend.h"
@@ -29,7 +35,11 @@
 #include "service/algorithm/impl/AlgorithmServiceImpl.h"
 #include "service/camera/ICameraChannelQuery.h"
 #include "service/camera/ICameraDeviceCrud.h"
+#include "service/camera/ICameraGroupService.h"
+#include "service/camera/ICameraRuntimeStatusService.h"
 #include "service/camera/ICameraTaskConfig.h"
+#include "service/camera/GuangtieService.h"
+#include "service/camera/IGuangtieService.h"
 #include "service/camera/impl/CameraServiceImpl.h"
 #include "service/detail/ServiceRegistry.h"
 #include "service/event/IAlarmPushService.h"
@@ -74,6 +84,8 @@
 #include "service/model/IModelPathMapping.h"
 #include "service/model/IModelQuery.h"
 #include "service/model/IModelService.h"
+#include "service/model/ICloudModelService.h"
+#include "service/model/impl/CloudModelServiceImpl.h"
 #include "service/model/impl/ModelServiceImpl.h"
 #include "service/modelguard/IModelAuthorizationService.h"
 #include "service/modelguard/impl/ModelAuthorizationServiceImpl.h"
@@ -125,6 +137,8 @@
 #include "util/ProcessShutdown.h"
 
 namespace cosmo::app {
+
+namespace fs = std::filesystem;
 
 void SwDevicePreInit(const runtime::RuntimeOptions& options) {
     if (options.isolated) {
@@ -226,6 +240,15 @@ static void RegisterBusinessServices() {
         static_cast<cosmo::service::ICameraTaskConfig*>(&cameraImpl));
     registry.Set<cosmo::service::ICameraChannelQuery>(
         static_cast<cosmo::service::ICameraChannelQuery*>(&cameraImpl));
+    registry.Set<cosmo::service::ICameraGroupService>(
+        static_cast<cosmo::service::ICameraGroupService*>(
+            static_cast<cosmo::service::CameraServiceImpl*>(&cameraImpl)));
+    registry.Set<cosmo::service::ICameraRuntimeStatusService>(
+        static_cast<cosmo::service::ICameraRuntimeStatusService*>(
+            static_cast<cosmo::service::CameraServiceImpl*>(&cameraImpl)));
+    registry.Register<cosmo::service::IGuangtieService>(
+        std::make_unique<cosmo::service::GuangtieServiceImpl>(
+            registry.Get<cosmo::service::ICameraDeviceCrud>()));
 
     registry.Register<cosmo::service::IPicTaskService>(
         std::make_unique<cosmo::service::PicTaskServiceImpl>());
@@ -267,6 +290,8 @@ static void RegisterBusinessServices() {
     registry.Register<cosmo::service::ISystemOperationService>(
         std::make_unique<cosmo::service::SystemOperationServiceImpl>());
     registry.Register<cosmo::service::IModelService>(std::make_unique<cosmo::service::ModelServiceImpl>());
+    registry.Register<cosmo::service::ICloudModelService>(
+        std::make_unique<cosmo::service::CloudModelServiceImpl>());
     // Public validation must not borrow a provisioner from the host installation.
     registry.Register<cosmo::service::IModelAuthorizationService>(
         runtime::IsIsolatedRuntime()
@@ -358,27 +383,68 @@ static void InitializeServices() {
         }
     }
 
-    // OSD TrueType text renderer initialization
-    auto& osd                               = registry.Get<cosmo::media::IOsdTextRenderer>();
-    constexpr std::string_view kFontPaths[] = {
-        "../font/SOURCEHANSANSCN-REGULAR.OTF",                             // deploy: bin/../font/
-        "/data/cosmo-engine-deploy/font/SOURCEHANSANSCN-REGULAR.OTF",      // device deploy dir
-        "/appfs/cosmo_wander/cwai_data/font/SOURCEHANSANSCN-REGULAR.OTF",  // device system font
-        "data/SOURCEHANSANSCN-REGULAR.OTF",                                // dev env (project root)
+    // OSD TrueType text renderer initialization.
+    //
+    // A missing font is not a cosmetic detail: every OSD label background and
+    // every detection card is still rasterized while the glyph pass silently
+    // returns, which shows up as solid dark boxes over the video. Resolve the
+    // font from the packaged runtime layout first (bin/../font), then from the
+    // app base, and finally from the system CJK fonts so a host without the
+    // bundled OTF degrades to readable text instead of empty panels.
+    auto& osd = registry.Get<cosmo::media::IOsdTextRenderer>();
+    std::vector<std::string> fontCandidates;
+    const auto addCandidate = [&fontCandidates](const std::string& path) {
+        if (!path.empty() && std::find(fontCandidates.begin(), fontCandidates.end(), path) ==
+                                 fontCandidates.end()) {
+            fontCandidates.push_back(path);
+        }
     };
+    constexpr const char* kFontName = "SOURCEHANSANSCN-REGULAR.OTF";
+    if (const char* envFont = std::getenv("COSMO_OSD_FONT"); envFont && *envFont)
+        addCandidate(envFont);
+    const auto& app_base = cosmo::path::GetAppBaseDir();
+    if (!app_base.empty()) {
+        // Deploy layout: <app>/runtime/bin/cosmo-engine with <app>/runtime/font/...
+        addCandidate(app_base + "/runtime/font/" + kFontName);
+        addCandidate(app_base + "/font/" + kFontName);
+    }
+#if defined(__linux__)
+    {
+        std::error_code ec;
+        const auto exe = fs::read_symlink("/proc/self/exe", ec);
+        if (!ec && !exe.empty()) {
+            const auto exeDir = exe.parent_path();
+            addCandidate((exeDir / "font" / kFontName).string());
+            addCandidate((exeDir / ".." / "font" / kFontName).string());
+            addCandidate((exeDir / ".." / ".." / "font" / kFontName).string());
+            addCandidate((exeDir / ".." / ".." / "data" / kFontName).string());
+        }
+    }
+#endif
+    // Checked-in development tree, plus the legacy device layouts.
+    addCandidate("data/" + std::string(kFontName));
+    addCandidate("font/" + std::string(kFontName));
+    addCandidate("../font/" + std::string(kFontName));
+    addCandidate("/data/cosmo-engine-deploy/font/" + std::string(kFontName));
+    addCandidate("/appfs/cosmo_wander/cwai_data/font/" + std::string(kFontName));
+    // System CJK fallbacks keep labels readable on hosts that ship no bundled font.
+    addCandidate("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc");
+    addCandidate("/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf");
+    addCandidate("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc");
+    addCandidate("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
     bool fontLoaded = false;
-    if (runtime::IsIsolatedRuntime()) {
-        fontLoaded = osd.Init(cosmo::path::GetAppBaseDir() + "/font/SOURCEHANSANSCN-REGULAR.OTF");
-    } else {
-        for (const auto& fp : kFontPaths) {
-            if (osd.Init(std::string(fp))) {
-                fontLoaded = true;
-                break;
-            }
+    for (const auto& fp : fontCandidates) {
+        if (osd.Init(fp)) {
+            fontLoaded = true;
+            LOG_INFO("OSD font resolved: {}", fp);
+            break;
         }
     }
     if (!fontLoaded) {
-        LOG_WARN("{}", "OSD TrueType font not found, falling back to bmcv text rendering");
+        LOG_ERRO(
+            "{}",
+            "OSD TrueType font not found; detection labels are suppressed until a font is available "
+            "(set COSMO_OSD_FONT or install /usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc)");
     }
 
     // AlgorithmService::Init() must run after ALL services are registered,
@@ -393,10 +459,12 @@ static void InitializeServices() {
     registry.Get<cosmo::service::IAlarmPushService>().Init();
 
     registry.Get<cosmo::service::IModelService>().Init();
+    registry.Get<cosmo::service::ICloudModelService>().Init();
     registry.Get<cosmo::service::IDeviceInfoService>().GetCpuUtilization();
     registry.Get<cosmo::service::ITimerRestartService>().Start();
     registry.Get<cosmo::service::IFaceLibService>().LoadFaceData();
     registry.Get<cosmo::service::ICameraService>().InitCameraEntities();
+    registry.Get<cosmo::service::IGuangtieService>().Start();
     registry.Get<cosmo::service::IAppInfoService>().SetOverviewStructureRecord(true);
 
     registry.Get<cosmo::service::IMqttLifecycle>().MqttStart();
@@ -490,6 +558,10 @@ static void StopExternalComponents() {
         stop("live stream workers",
              [&registry]() { registry.Get<cosmo::service::ILiveStreamService>().Stop(); });
     }
+    if (registry.Has<cosmo::service::IGuangtieService>()) {
+        stop("Guangtie stream guard",
+             [&registry]() { registry.Get<cosmo::service::IGuangtieService>().Stop(); });
+    }
     if (registry.Has<cosmo::service::ICameraService>()) {
         stop("camera background workers",
              [&registry]() { registry.Get<cosmo::service::ICameraService>().Stop(); });
@@ -528,6 +600,8 @@ static void StopExternalComponents() {
 
 void SwDeviceInit(const runtime::RuntimeOptions& options) {
     cosmo::util::ProcessShutdown::ResetForStartup();
+    cosmo::WorkerBudget::Instance().ConfigureFromEnvironment();
+    cosmo::nn::LogBackendInventory();
     RegisterInfrastructureServices();
     RegisterBusinessServices();
     cosmo::service::ServiceRegistry::Instance().CompleteRegistration();

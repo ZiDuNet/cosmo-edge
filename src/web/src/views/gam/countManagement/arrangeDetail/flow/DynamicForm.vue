@@ -522,9 +522,33 @@ let modelDisplayRequest = 0
 let modelListRequest = 0
 let disposed = false
 
-const modelDisplay = (model) => resolvePresetModelDisplay(
-  withModelDisplaySource(model, modelDisplaySources.value), currentLocale.value
-)
+const modelDisplay = (model) => {
+  const display = resolvePresetModelDisplay(
+    withModelDisplaySource(model, modelDisplaySources.value), currentLocale.value
+  )
+  if (model?.source === 'cloud') {
+    const provider = model.providerName || model.providerId || ''
+    const remoteModel = model.remoteModel || ''
+    const cloudLabel = t('cloudModel.cloudBadge')
+    const subtitle = [cloudLabel, provider].filter(Boolean).join(' · ')
+    return {
+      ...display,
+      subtitle,
+      searchText: [display.searchText, cloudLabel, provider, remoteModel].filter(Boolean).join(' ')
+    }
+  }
+  // Surface the backend model type so an operator can tell a detector from a
+  // classifier/keypoint/OCR model before binding it to a node.
+  const modelType = model?.modelType?.trim()
+  if (modelType && !display.subtitle) {
+    return {
+      ...display,
+      subtitle: modelType,
+      searchText: `${display.searchText} ${modelType}`.trim()
+    }
+  }
+  return display
+}
 const modelDisplayLabel = (model) =>
   `${modelDisplay(model).title}（${model.atomicCode ?? model.modelCode}）`
 const matchesModelSearch = (display, query) =>

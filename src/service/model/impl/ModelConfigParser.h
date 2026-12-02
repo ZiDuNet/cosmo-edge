@@ -31,6 +31,7 @@ struct ParsedIoShape {
 struct ParsedModelConfig {
     std::string algorithm_code;
     std::string model_name;
+    std::string description;
     std::string model_type;
     std::string chip_type;  // From config.json "chip_type" (e.g. BM1688, CV186X)
     std::string version;    // From config.json "version" field (fallback only)

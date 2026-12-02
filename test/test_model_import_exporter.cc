@@ -27,6 +27,12 @@ using namespace cosmo::service;
 using namespace cosmo::test;
 namespace fs = std::filesystem;
 
+#if defined(COSMO_NN_USE_ONNX_BACKEND)
+constexpr const char* kFixtureModelExtension = ".onnx";
+#else
+constexpr const char* kFixtureModelExtension = ".bmodel";
+#endif
+
 TEST_CASE("ModelImportExporter Tests", "[model]") {
     std::string testRoot = "/tmp/cosmo_test_models";
     fs::remove_all(testRoot);
@@ -74,7 +80,7 @@ TEST_CASE("ModelImportExporter Tests", "[model]") {
     // device model with rknn_init, so a fake qwen3vl payload is not a portable
     // success fixture for that backend.
     SECTION("2.1 AddAtomicModel：验证目录创建、config.json 生成、model.nn 创建") {
-        std::string bmodelSrc = testUploadDir + "/source.bmodel";
+        std::string bmodelSrc = testUploadDir + "/source" + kFixtureModelExtension;
         std::ofstream out(bmodelSrc);
         out << "fake bmodel";
         out.close();
@@ -112,7 +118,7 @@ TEST_CASE("ModelImportExporter Tests", "[model]") {
     }
 
     SECTION("OCR character table is required, validated, and copied with a fixed name") {
-        std::string bmodelSrc = testUploadDir + "/ocr_source.bmodel";
+        std::string bmodelSrc = testUploadDir + "/ocr_source" + kFixtureModelExtension;
         std::ofstream(bmodelSrc).close();
         std::vector<cosmo::Model::BmodelFileInfo> bmodelFiles = {{"main", bmodelSrc}};
         std::string resolvedCode;
@@ -472,7 +478,7 @@ TEST_CASE("ModelImportExporter Tests", "[model]") {
     }
 
     SECTION("managed upload boundary never deletes an external model component") {
-        const std::string outsideFile = testRoot + "/outside.bmodel";
+        const std::string outsideFile = testRoot + "/outside" + kFixtureModelExtension;
         std::ofstream(outsideFile) << "must survive";
         std::vector<cosmo::Model::BmodelFileInfo> files = {{"main", outsideFile}};
 

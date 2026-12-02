@@ -2,6 +2,7 @@
 
 #include "infer/AiOcrWordClassifierUnify.h"
 
+#include <algorithm>
 #include <exception>
 
 #include "util/Log.h"
@@ -34,7 +35,8 @@ util::ErrorEnum AiOcrWordClassifierUnify::Init() {
         cosmo::nn::DefaultComponent::Options options;
         options.word_table_path = word_dict_path_;
         classifier_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, json_path_, model_path_, GetDeviceType());
+            std::make_unique<cosmo::nn::DefaultComponent>(options, json_path_, model_path_,
+                                                          GetDeviceType(json_path_));
     } catch (const std::exception& e) {
         LOG_ERRO("Init OCR classifier failed. AlgCode:{} Error:{}", atomic_code_, e.what());
         classifier_.reset();
@@ -253,7 +255,24 @@ util::ErrorEnum AiOcrWordClassifierUnify::Forward(const std::vector<VideoFramePt
 util::ErrorEnum AiOcrWordClassifierUnify::WarpAffine(std::shared_ptr<cosmo::nn::Blob> blob,
                                                      const std::vector<std::pair<float, float>>& src_points,
                                                      std::shared_ptr<cosmo::nn::Blob>& out_blob) {
-    auto status = cosmo::nn::NetUtils::WarpAffine(blob, src_points, out_blob);
+    if (src_points.size() != 4)
+        return util::ErrorEnum::InvalidParam;
+
+    auto ordered = src_points;
+    std::sort(ordered.begin(), ordered.end(), [](const auto& left, const auto& right) {
+        return left.first + left.second < right.first + right.second;
+    });
+    const auto top_left     = ordered[0];
+    const auto bottom_right = ordered[3];
+    const auto first_mid    = ordered[1];
+    const auto second_mid   = ordered[2];
+    const bool first_is_top_right =
+        first_mid.first - first_mid.second > second_mid.first - second_mid.second;
+    const auto top_right    = first_is_top_right ? first_mid : second_mid;
+    const auto bottom_left  = first_is_top_right ? second_mid : first_mid;
+    const std::vector<std::pair<float, float>> corners = {top_left, top_right, bottom_right, bottom_left};
+
+    auto status = cosmo::nn::NetUtils::WarpAffine(blob, corners, out_blob);
     if (!bool(status)) {
         LOG_ERRO("WarpAffine Failed.({})", status.description());
         return util::ErrorEnum::Failed;

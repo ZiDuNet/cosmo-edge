@@ -14,6 +14,7 @@
 #include "service/detail/ServiceRegistry.h"
 #include "service/media/IVideoFrameOSD.h"
 #include "service/task/ITaskQuery.h"
+#include "util/EnvUtil.h"
 #include "util/Log.h"
 
 namespace cosmo {
@@ -75,6 +76,25 @@ VideoFramePtr StreamViewerOverview::HandFrame(VideoFramePtr frame) {
 
     // invalid frame
     if (!VideoFrameValid(frame)) {
+        return frame;
+    }
+
+    if (!frame_logged_ || frame_logged_width_ != frame->GetWidth() ||
+        frame_logged_height_ != frame->GetHeight() ||
+        frame_logged_format_ != static_cast<int>(frame->GetPixelFormat())) {
+        frame_logged_        = true;
+        frame_logged_width_  = frame->GetWidth();
+        frame_logged_height_ = frame->GetHeight();
+        frame_logged_format_ = static_cast<int>(frame->GetPixelFormat());
+        LOG_INFO("viewer frame channel:{} algorithm:{} {}x{} format:{} bytes:{}", channel_id_, alg_id_,
+                 frame->GetWidth(), frame->GetHeight(), frame_logged_format_, frame->GetSize());
+    }
+
+    // Diagnostic isolation switch: skip OSD rendering while keeping the
+    // resize/encode path, so an overlay defect can be separated from a
+    // decoder/encoder defect without rebuilding a special binary.
+    const auto disable_osd = util::GetEnvOrDefault("COSMO_PREVIEW_DISABLE_OSD", "0");
+    if (disable_osd == "1" || disable_osd == "true") {
         return frame;
     }
 

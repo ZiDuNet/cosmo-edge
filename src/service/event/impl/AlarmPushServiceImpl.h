@@ -4,11 +4,13 @@
 #pragma once
 
 #include <list>
+#include <map>
 #include <mutex>
 #include <shared_mutex>
 
 #include "network/http/HttpRequest.h"
 #include "service/event/IAlarmPushService.h"
+#include "service/event/NotificationInboxStore.h"
 #include "service/event/dto/AlarmRecordTypes.h"
 #include "util/AsyncQueue.h"
 #include "util/Log.h"
@@ -44,9 +46,13 @@ private:
     void AppendHeader(cosmo::network::http::HttpRequest& hrt);
     template <typename IN, typename OUT>
     bool Submit(std::string url, IN& rgtIn, OUT& rgtOut, int timeout_sec = 10);
+    bool SubmitRaw(std::string url, const nlohmann::json& payload, std::string& body,
+                   std::string& error, int timeout_sec = 10);
     std::string ReadFileBase64(std::string file_name, size_t file_min_size = 64,
                                size_t file_max_size = 6 * 1024 * 1024);
     bool OnEvents(cosmo::CMsgOnEventsReq&& reqEvent);
+    bool SendChannel(const NotificationChannel& channel, cosmo::CMsgOnEventsReq req_event,
+                     std::string& error);
     void OfflinePush();
     bool OfflinePushData(AlarmEventRecord& data);
     std::mutex lifecycle_mtx_;
@@ -57,6 +63,8 @@ private:
     cosmo::TaskId offline_push_task_id_{cosmo::kInvalidTaskId};
     AlarmPushParam config_;
     cosmo::AsyncQueue<cosmo::CMsgOnEventsReq> event_post_que_;
+    std::mutex cooldown_mtx_;
+    std::map<std::string, int64_t> last_delivery_ms_;
 };
 
 }  // namespace cosmo::service

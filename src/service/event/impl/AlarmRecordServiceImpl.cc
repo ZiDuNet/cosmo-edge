@@ -21,6 +21,7 @@
 #include "util/JsonStructUtil.h"
 #include "util/Log.h"
 #include "util/PathUtil.h"
+#include "util/TimeUtil.h"
 #include "util/TimingConstants.h"
 
 namespace {
@@ -38,6 +39,7 @@ cosmo::db::QueryTaskEventCondition ToDao(const cosmo::service::AlarmQueryConditi
     dao.algorithm_codes       = dto.algorithmCodes;
     dao.categories            = dto.categorys;
     dao.report_status         = dto.reportStatus;
+    dao.review_status         = dto.reviewStatus;
     dao.is_export_total_count = dto.bExportTotalCount;
     dao.page_num              = dto.pageNum;
     dao.page_size             = dto.pageSize;
@@ -98,6 +100,10 @@ cosmo::service::AlarmEventRecord ToDto(cosmo::db::TaskEventData&& dao) {
     dto.propRelatedColor = std::move(dao.prop_related_color);
     dto.propType         = std::move(dao.prop_type);
     dto.propDirection    = std::move(dao.prop_direction);
+    dto.reviewStatus     = dao.review_status;
+    dto.reviewNote       = std::move(dao.review_note);
+    dto.reviewedBy       = std::move(dao.reviewed_by);
+    dto.reviewedAt       = dao.reviewed_at;
     return dto;
 }
 
@@ -280,6 +286,7 @@ std::vector<cosmo::MsgEventUnit> AlarmRecordServiceImpl::QueryEvents(cosmo::MsgC
     condition_db.page_num        = condition.pageNum;
     condition_db.page_size       = condition.pageSize;
     condition_db.report_status   = condition.reportStatus;
+    condition_db.review_status   = condition.reviewStatus;
 
     condition_db.lib_person_name   = condition.personName;    // Person name
     condition_db.lib_person_number = condition.personCode;    // Person code
@@ -304,6 +311,10 @@ std::vector<cosmo::MsgEventUnit> AlarmRecordServiceImpl::QueryEvents(cosmo::MsgC
         unit.areaId         = el.area_id;
         unit.areaName       = el.area_name;
         unit.reportStatus   = el.report_status;
+        unit.reviewStatus   = el.review_status;
+        unit.reviewNote     = el.review_note;
+        unit.reviewedBy     = el.reviewed_by;
+        unit.reviewedAt     = el.reviewed_at;
 
         std::vector<std::string> files;
         if (!cosmo::util::DecodeJson(el.extra_files, files)) {
@@ -332,6 +343,60 @@ std::vector<cosmo::MsgEventUnit> AlarmRecordServiceImpl::QueryEvents(cosmo::MsgC
         events.push_back(unit);
     }
     return events;
+}
+
+bool AlarmRecordServiceImpl::UpdateAlarmReview(const std::string& record_id, int review_status,
+                                               const std::string& review_note, const std::string& reviewed_by,
+                                               AlarmReviewRecord& record) {
+    if (record_id.empty() || review_status < 0 || review_status > 3) {
+        return false;
+    }
+    const bool reopen             = review_status == 0;
+    const auto reviewed_at        = reopen ? 0 : cosmo::util::GetMilliseconds();
+    const std::string stored_note = reopen ? std::string() : review_note;
+    const std::string stored_by   = reopen ? std::string() : reviewed_by;
+    if (!db_event_->UpdateRecordReview(record_id, review_status, stored_note, stored_by, reviewed_at)) {
+        return false;
+    }
+    record.id           = record_id;
+    record.reviewStatus = review_status;
+    record.reviewNote   = stored_note;
+    record.reviewedBy   = stored_by;
+    record.reviewedAt   = reviewed_at;
+    return true;
+}
+
+AlarmOverviewStats AlarmRecordServiceImpl::QueryOverviewStats(int days) {
+    auto stats = db_event_->QueryOverviewStats(days);
+    AlarmOverviewStats result;
+    result.total         = stats.total;
+    result.pendingReview = stats.pending_review;
+    result.confirmed     = stats.confirmed;
+    result.falsePositive = stats.false_positive;
+    result.ignored       = stats.ignored;
+    result.daily.reserve(stats.daily.size());
+    for (auto& day : stats.daily) {
+        result.daily.push_back({std::move(day.date), day.total, day.pending_review, day.confirmed,
+                                day.false_positive, day.ignored});
+    }
+    return result;
+}
+
+std::unordered_map<std::string, AlarmLatestEvent> AlarmRecordServiceImpl::QueryLatestByCameraIds(
+    const std::vector<std::string>& camera_ids) {
+    std::unordered_map<std::string, AlarmLatestEvent> result;
+    auto rows = db_event_->QueryLatestByCameraIds(camera_ids);
+    result.reserve(rows.size());
+    for (auto& row : rows) {
+        AlarmLatestEvent event;
+        event.eventId          = std::move(row.event_id);
+        event.cameraId         = std::move(row.camera_id);
+        event.timestamp        = row.timestamp;
+        event.category         = std::move(row.category);
+        event.algorithmCode    = std::move(row.algorithm_code);
+        result[event.cameraId] = std::move(event);
+    }
+    return result;
 }
 
 AlarmQueryResult AlarmRecordServiceImpl::QueryAlarmRecords(const AlarmQueryCondition& condition, int order) {

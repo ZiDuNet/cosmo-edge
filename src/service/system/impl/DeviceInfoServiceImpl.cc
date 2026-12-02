@@ -221,18 +221,38 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
                      FormatBinaryBytes(mem_usage.used), FormatBinaryBytes(mem_usage.available),
                      mem_usage.valid ? 1 : 0, "system"});
 
-    // GPU/NPU
+    // GPU/NPU. Do not call a GPU an NPU: the key and label are selected from
+    // the runtime probe, not from the compiled inference backend. A detected
+    // accelerator with no portable utilization source remains visible as
+    // unavailable instead of being reported as a healthy 0%.
     auto gpu_utl             = hw_res_state_->GetGpuUtilization();
     const auto raw_gpu_usage = gpu_utl.gpuusage;
     const auto gpu_usage     = ClampRatio(raw_gpu_usage);
     gpu_utl.gpuusage         = gpu_usage;
-    if (gpu_utl.gpuusageAvailable) {
-        items.push_back({"npuUtilization", "NPU负载", static_cast<int>(std::lround(gpu_usage * 100)),
-                         COSMO_FORMAT("{:.0f}%", gpu_usage * 100),
-                         COSMO_FORMAT("{:.0f}%", (1 - gpu_usage) * 100),
-                         std::isfinite(raw_gpu_usage) && raw_gpu_usage >= 0.0 ? 1 : 0, ""});
-    } else {
-        items.push_back({"npuUtilization", "NPU负载", 0, "--", "--", 0, ""});
+    if (gpu_utl.acceleratorType != "none" && !gpu_utl.acceleratorType.empty()) {
+        const bool is_gpu = gpu_utl.acceleratorType == "gpu";
+        std::string vendor_label;
+        if (gpu_utl.acceleratorVendor == "nvidia")
+            vendor_label = "NVIDIA GPU";
+        else if (gpu_utl.acceleratorVendor == "amd")
+            vendor_label = "AMD GPU";
+        else if (gpu_utl.acceleratorVendor == "intel")
+            vendor_label = "Intel GPU";
+        else if (gpu_utl.acceleratorVendor == "rockchip")
+            vendor_label = "瑞芯微 NPU";
+        else if (gpu_utl.acceleratorVendor == "sophon")
+            vendor_label = "算能 TPU";
+        else
+            vendor_label = is_gpu ? "加速器负载" : "NPU负载";
+        const std::string item_key = is_gpu ? "gpuUtilization" : "npuUtilization";
+        const std::string item_name = vendor_label + (is_gpu ? "使用率" : "负载");
+        const bool util_available =
+            gpu_utl.gpuusageAvailable && std::isfinite(raw_gpu_usage) && raw_gpu_usage >= 0.0;
+        items.push_back({item_key, item_name,
+                         util_available ? static_cast<int>(std::lround(gpu_usage * 100)) : 0,
+                         util_available ? COSMO_FORMAT("{:.0f}%", gpu_usage * 100) : "--",
+                         util_available ? COSMO_FORMAT("{:.0f}%", (1 - gpu_usage) * 100) : "--",
+                         util_available ? 1 : 0, ""});
     }
 
     // GPU memory details
@@ -246,7 +266,8 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
     // Rockchip RKNN devices use shared system memory: legacy gpumem fields describe the
     // same system DDR already represented above. Keep those fields for model
     // admission and wire compatibility, but never emit a second UI capacity.
-    if (gpu_utl.memoryDomain != "shared-system") {
+    if (gpu_utl.memoryDomain != "shared-system" && gpu_utl.memoryDomain != "none" &&
+        gpu_utl.memoryDomain != "") {
         if (2 == gpu_utl.gpudevusage.size()) {
             add_gpu_mem_item("modelMemoryUtilization", "模型内存使用率", "accelerator-heap-0",
                              gpu_utl.gpudevusage[0]);
@@ -259,6 +280,17 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
                              gpu_utl.gpudevusage[1]);
             add_gpu_mem_item("TPPMemoryUtilization", "heap 2 内存使用率", "accelerator-heap-2",
                              gpu_utl.gpudevusage[2]);
+        } else if (gpu_utl.acceleratorType == "gpu") {
+            const auto gpu_mem_usage = GetCapacityUsage(gpu_utl.gpumemtotal, gpu_utl.gpumemavailable);
+            const std::string vendor_label =
+                gpu_utl.acceleratorVendor == "nvidia"   ? "NVIDIA"
+                : gpu_utl.acceleratorVendor == "amd"    ? "AMD"
+                : gpu_utl.acceleratorVendor == "intel"  ? "Intel"
+                                                        : "GPU";
+            items.push_back({"gpuMemoryUtilization", vendor_label + " 显存使用率",
+                             gpu_mem_usage.percent, FormatBinaryMebibytes(gpu_mem_usage.used),
+                             FormatBinaryMebibytes(gpu_mem_usage.available),
+                             gpu_mem_usage.valid ? 1 : 0, "accelerator-vram"});
         } else {
             const auto gpu_mem_usage = GetCapacityUsage(gpu_utl.gpumemtotal, gpu_utl.gpumemavailable);
             items.push_back({"specialMemoryUtilization", "芯片内存使用率", gpu_mem_usage.percent,
@@ -272,7 +304,7 @@ std::vector<HwResourceItem> DeviceInfoServiceImpl::GetHardwareResource(double& c
     const auto disk_utl   = hw_res_state_->GetDiskUtilization();
     const auto disk_usage = GetCapacityUsage(disk_utl.disktotal, disk_utl.diskavailable);
     items.push_back(
-        {"eMMCUtilization", "eMMC使用率", disk_usage.percent,
+        {"eMMCUtilization", "磁盘使用率", disk_usage.percent,
          COSMO_FORMAT("{:.2f} GB", static_cast<double>(disk_usage.used) / 1024 / 1024 / 1024),
          COSMO_FORMAT("{:.2f} GB", static_cast<double>(disk_usage.available) / 1024 / 1024 / 1024),
          disk_usage.valid ? 1 : 0, ""});

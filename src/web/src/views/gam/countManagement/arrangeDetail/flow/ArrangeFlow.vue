@@ -637,7 +637,7 @@ const stageTitleKeys = {
 const getActionStage = (actionId = '') => {
   if (actionId === 'BA_00001') return 'input'
   if (/^(AA|DA|PA|PDA)_/.test(actionId) || actionId === 'BA_00009') return 'detect'
-  if (['BA_00004', 'BA_00006', 'BA_10004'].includes(actionId)) return 'output'
+  if (['BA_00004', 'BA_00006', 'BA_10004', 'BA_00011', 'BA_00012'].includes(actionId)) return 'output'
   return 'rule'
 }
 

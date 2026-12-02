@@ -57,6 +57,9 @@ namespace media {
         // themselves remain serialized by the owning channel lifecycle.
         void RequestStop();
         void ResetCancellation();
+        // Abort a blocking avformat_open_input (for example an RTSP handshake
+        // stuck on an expired URL) without permanently stopping the demuxer.
+        void InterruptCurrentOpen();
         bool StopRequested() const;
         // Configure on the owning thread before OpenStream. The optional running
         // flag must outlive this demuxer; neither setting changes during I/O.
@@ -165,6 +168,8 @@ namespace media {
 
         bool key_frame_detected_;
         std::atomic<bool> stop_requested_{false};
+        std::atomic<bool> open_in_progress_{false};
+        std::atomic<bool> open_interrupted_{false};
         std::chrono::steady_clock::time_point io_deadline_{std::chrono::steady_clock::time_point::max()};
         const std::atomic<bool>* io_running_{nullptr};
     };

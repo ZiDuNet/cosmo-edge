@@ -5,7 +5,7 @@
     
     <div class="login-card">
       <div class="logo-section">
-        <img class="logo-icon" :src="logoSrc" alt="logo" />
+        <img class="logo-icon" :src="logoSrc" alt="logo" @error="handleLogoError" />
         <h1 class="logo-title">{{ platformName }}</h1>
         <p class="logo-subtitle">{{ t('login.subtitle') }}</p>
       </div>
@@ -123,6 +123,7 @@ import { useRouter } from 'vue-router'
 import md5 from 'js-md5'
 import { t } from '@/i18n'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
+import { DEFAULT_LOGO, resolveLogoUrl } from '@/utils/branding'
 
 const router = useRouter()
 const { proxy } = getCurrentInstance()
@@ -139,8 +140,11 @@ const platformName = computed(() => {
   return raw
 })
 const copyRight = ref(window.getGlobalConfig?.()?.copyRight || '')
-const defaultLogo = new URL('@/assets/logo.png', import.meta.url).href
-const logoSrc = ref(localStorage.getItem('logoUrl') || defaultLogo)
+const logoSrc = ref(resolveLogoUrl(localStorage.getItem('logoUrl')))
+const handleLogoError = () => {
+  logoSrc.value = DEFAULT_LOGO
+  localStorage.removeItem('logoUrl')
+}
 
 // ── Password change dialog state ──
 const showPasswordDialog = ref(false)
@@ -178,6 +182,7 @@ const handleLogin = async () => {
     localStorage.setItem('mtk', resData.mtk)
     localStorage.setItem('token', resData.mtk)
     localStorage.setItem('account', resData?.account || params.account || '')
+    localStorage.setItem('role', resData?.role || 'readonly')
 
     // ── SEC-001: Force password change when factory-default password is active ──
     if (resData.passwordChangeRequired) {

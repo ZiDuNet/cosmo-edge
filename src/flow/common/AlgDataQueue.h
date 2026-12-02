@@ -7,6 +7,8 @@
 #include <mutex>
 #include <queue>
 #include <string>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "flow/common/QueueStatistics.h"

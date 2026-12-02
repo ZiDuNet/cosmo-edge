@@ -37,6 +37,7 @@ camera::MsgGb28181ManageSend MessageCameraHandler::Handle(camera::MsgGb28181Mana
             camera.channelType = MsgCameraType::MsgCameraTypeGb28181;
             camera.channelName = name;
             camera.url         = source;
+            camera.decoder     = data.input.value("decoder", "auto");
             std::string id;
             if (crud_.Add(camera, id) != util::ErrorEnum::Success)
                 throw std::runtime_error("channel_save_failed");

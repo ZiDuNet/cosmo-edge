@@ -49,6 +49,7 @@ struct TaskAlarmParam {
     std::string llmAtomicCode;               // Qwen3VL atomic algorithm code
     std::string llmReviewContent;  // User-defined review content (e.g. "flame", "person without helmet")
     OpenAiVlmConfig llmOpenAiConfig;
+    bool llmStructuredOutput{true};
 };
 // Alarm is the terminal node — pushes alarms directly, no downstream queue needed
 class TaskAlarm : public AlgActionBase, public TaskAlarmSuppression {
@@ -102,7 +103,7 @@ private:
     // Extracted helpers for FillAlarmData (DEBT-C08)
     bool ShouldFilterAreaAlarm(const std::chrono::steady_clock::time_point& now, const AreaIdData& areaData,
                                MsgRecAlarm& recAlarmData);
-    bool ShouldFilterTargetAlarm(const AlgDataPtr& algData, const DataAlarmUnit& alarmUnit,
+    bool ShouldFilterTargetAlarm(const AlgDataPtr& algData, DataAlarmUnit& alarmUnit,
                                  const std::chrono::steady_clock::time_point& now, AlarmIdData& idData,
                                  MsgRecAlarm& recAlarmData,
                                  TaskAlarmSuppression* stagedSuppression = nullptr);
@@ -145,9 +146,11 @@ private:
     bool ReviewVisualAlarmEvent(const CMsgOnEventsReq& event, DataAlarmUnit& unit,
                                 const VideoFramePtr& frame);
     bool InitLlmReviewer();
-    std::string BuildLlmReviewPrompt(const DataAlarmUnit& alarmUnit);
+    bool ResolveCloudLlmConfig();
+    std::chrono::steady_clock::time_point m_cloudLlmConfigResolvedAt{};
+    std::string BuildLlmReviewPrompt(const DataAlarmUnit& alarmUnit, bool structured = false);
     LlmReviewResult ParseLlmReviewResult(const std::string& text);
-    bool LlmReviewAlarm(const DataAlarmUnit& alarmUnit, const VideoFramePtr& frame);
+    bool LlmReviewAlarm(DataAlarmUnit& alarmUnit, const VideoFramePtr& frame);
     bool ReviewLayaEvent(const CMsgOnEventsReq& event, const DataAlarmUnit& alarmUnit,
                          const VideoFramePtr& frame, bool review, bool stored = true);
     void ObserveLayaShadow(const DataAlarmUnit& alarmUnit, const VideoFramePtr& frame);

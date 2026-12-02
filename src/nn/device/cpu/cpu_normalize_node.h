@@ -33,6 +33,9 @@ private:
     std::vector<float> mean_{};
     std::vector<float> scale_{};  // pre-computed: 1/std or scale
     bool is_bgr_ = true;
+    uint64_t stats_calls_{0};
+    uint64_t stats_frames_{0};
+    uint64_t stats_us_{0};
 };
 
 }  // namespace cosmo::nn

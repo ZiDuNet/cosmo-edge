@@ -1,5 +1,7 @@
 #pragma once
 
+#include <sys/types.h>
+
 #include "bmcv_api_ext.h"
 #include "media/Color.h"
 #include "media/IOsdTextRenderer.h"

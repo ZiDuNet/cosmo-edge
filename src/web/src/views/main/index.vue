@@ -5,15 +5,17 @@ export default {
 </script>
 
 <script setup>
-import { computed, ref, watch, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
+import { computed, reactive, ref, watch, onMounted, onBeforeUnmount, getCurrentInstance } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
-import { SwitchButton, Menu, House, View, Document, VideoCamera, Connection, Cpu, Picture, Headset, Iphone, Link, Setting, DataBoard, Monitor, Box } from '@element-plus/icons-vue'
+import { SwitchButton, Menu, House, View, Document, VideoCamera, Connection, Cpu, Picture, Headset, Iphone, Link, Setting, DataBoard, Monitor, Box, MagicStick } from '@element-plus/icons-vue'
 import EventBus from '@/components/eventBus.js'
 import OnboardingGuide from '@/components/OnboardingGuide.vue'
 import ThemeSwitcher from '@/components/ThemeSwitcher.vue'
+import NotificationCenter from '@/components/NotificationCenter.vue'
 import menuData from './menu.js'
 import md5 from 'js-md5'
 import { currentLocale, localeOptions, setLocale, t, tShort } from '@/i18n'
+import { DEFAULT_LOGO, applyFavicon, persistLogoUrl, resolveLogoUrl } from '@/utils/branding'
 
 const router = useRouter()
 const route = useRoute()
@@ -39,19 +41,111 @@ const normalizePlatformName = (name) => {
   return name
 }
 const platformName = ref(normalizePlatformName(localStorage.getItem('platformName') || window.getGlobalConfig?.()?.platformName))
-const defaultLogo = new URL('@/assets/logo.png', import.meta.url).href
-const logoSrc = ref(localStorage.getItem('logoUrl') || defaultLogo)
+const logoSrc = ref(resolveLogoUrl(localStorage.getItem('logoUrl')))
+const handleLogoError = () => {
+  logoSrc.value = DEFAULT_LOGO
+  localStorage.removeItem('logoUrl')
+}
 const rebooting = ref(false)
 const rebootSeconds = ref(60)
 let rebootTimer = null
 
+// ── 顶部全局实时指标 ──
+const runtimeMetrics = reactive({
+  rxBps: null,
+  txBps: null,
+  decodeFps: null,
+  inferenceFps: null,
+  processedFps: null,
+  previewStreams: 0
+})
+let runtimeMetricsTimer = null
+let runtimeMetricsBaseline = null
+
+const asCounter = (value) => {
+  const numeric = Number(value)
+  return Number.isFinite(numeric) && numeric >= 0 ? numeric : 0
+}
+
+const formatByteRate = (value) => {
+  if (!Number.isFinite(value)) return '--'
+  if (value < 1024) return `${Math.round(value)} B/s`
+  if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB/s`
+  if (value < 1024 * 1024 * 1024) return `${(value / (1024 * 1024)).toFixed(1)} MB/s`
+  return `${(value / (1024 * 1024 * 1024)).toFixed(2)} GB/s`
+}
+
+const formatFrameRate = (value) => {
+  if (!Number.isFinite(value)) return '--'
+  return value >= 100 ? `${Math.round(value)}` : value.toFixed(1)
+}
+
+const formattedMetrics = computed(() => ({
+  rx: formatByteRate(runtimeMetrics.rxBps),
+  tx: formatByteRate(runtimeMetrics.txBps),
+  decode: formatFrameRate(runtimeMetrics.decodeFps),
+  inference: formatFrameRate(runtimeMetrics.inferenceFps),
+  processed: formatFrameRate(runtimeMetrics.processedFps)
+}))
+
+const refreshRuntimeMetrics = () => {
+  if (document.hidden) return
+  proxy.$API.queryRuntimeMetrics().then((res) => {
+    const data = res?.resData
+    if (!data) return
+
+    const sample = {
+      sampledAtMs: asCounter(data.sampledAtMs) || Date.now(),
+      rx: asCounter(data.networkRxBytes),
+      tx: asCounter(data.networkTxBytes),
+      decoded: asCounter(data.decodedFrames),
+      inference: asCounter(data.inferenceFrames),
+      processed: asCounter(data.processedFrames)
+    }
+    runtimeMetrics.previewStreams = asCounter(data.activePreviewStreams)
+
+    const previous = runtimeMetricsBaseline
+    runtimeMetricsBaseline = sample
+    if (!previous) return
+
+    const seconds = (sample.sampledAtMs - previous.sampledAtMs) / 1000
+    if (seconds <= 0.5 || seconds > 15) {
+      runtimeMetrics.rxBps = null
+      runtimeMetrics.txBps = null
+      runtimeMetrics.decodeFps = null
+      runtimeMetrics.inferenceFps = null
+      runtimeMetrics.processedFps = null
+      return
+    }
+
+    const rate = (current, before) => {
+      if (current < before) return null
+      return (current - before) / seconds
+    }
+    runtimeMetrics.rxBps = rate(sample.rx, previous.rx)
+    runtimeMetrics.txBps = rate(sample.tx, previous.tx)
+    runtimeMetrics.decodeFps = rate(sample.decoded, previous.decoded)
+    runtimeMetrics.inferenceFps = rate(sample.inference, previous.inference)
+    runtimeMetrics.processedFps = rate(sample.processed, previous.processed)
+  }).catch(() => {})
+}
+
 // 按 section 分组菜单
-const sectionLabels = { core: '', display: 'nav.sectionDisplay', task: 'nav.sectionTask', resource: 'nav.sectionResource', system: 'nav.sectionSystem' }
-const sectionOrder = ['core', 'display', 'task', 'resource', 'system']
+const sectionLabels = { core: '', access: 'nav.sectionAccess', task: 'nav.sectionTask', event: 'nav.sectionEvent', resource: 'nav.sectionResource', system: 'nav.sectionSystem' }
+const sectionOrder = ['core', 'access', 'task', 'event', 'resource', 'system']
+const currentRole = ref(localStorage.getItem('role') || 'admin')
+const visibleMenu = (items) => items
+  .filter(item => !item.adminOnly || currentRole.value === 'admin')
+  .map(item => ({
+    ...item,
+    children: item.children
+      ? item.children.filter(child => !child.adminOnly || currentRole.value === 'admin')
+      : item.children
+  }))
 const sectionedMenu = sectionOrder.map(section => ({
   section,
   label: sectionLabels[section],
-  items: menuData.filter(item => (item.section || 'core') === section)
+  items: visibleMenu(menuData.filter(item => (item.section || 'core') === section))
 }))
 
 const currentLanguage = currentLocale
@@ -167,6 +261,7 @@ const iconMap = {
   'el-icon-data-board': DataBoard,
   'el-icon-monitor': Monitor,
   'el-icon-box': Box,
+  'el-icon-magic-stick': MagicStick,
   'el-icon-view': View,
   'el-icon-document': Document,
   'el-icon-video-camera': VideoCamera,
@@ -199,6 +294,8 @@ onMounted(() => {
   initMenuState()
   document.addEventListener('click', handleGlobalClick)
   getSystemConfig()
+  refreshRuntimeMetrics()
+  runtimeMetricsTimer = setInterval(refreshRuntimeMetrics, 3000)
 
   // 如果初始路由就是编排页，立即收起侧边栏
   if (route.path.includes('/arrangeDetail')) {
@@ -216,6 +313,10 @@ onBeforeUnmount(() => {
   if (rebootTimer) {
     clearInterval(rebootTimer)
     rebootTimer = null
+  }
+  if (runtimeMetricsTimer) {
+    clearInterval(runtimeMetricsTimer)
+    runtimeMetricsTimer = null
   }
   EventBus.$off('sidebar:collapse', handleSidebarCollapse)
   EventBus.$off('sidebar:expand', handleSidebarExpand)
@@ -287,16 +388,12 @@ const getSystemConfig = async () => {
     const res = await proxy.$API.boxGetLogo({})
     const { resData } = res || {}
     if (resData?.logoUrl) {
-      const url = resData.logoUrl
-      logoSrc.value = url
-      localStorage.setItem('logoUrl', url)
-      // 更新 favicon
-      const ts = Date.now()
-      const link = document.querySelector("link[rel*='icon']") || document.createElement('link')
-      link.type = 'image/x-icon'
-      link.rel = 'icon'
-      link.href = `${url}?v=${ts}`
-      if (!link.parentNode) document.head.appendChild(link)
+      logoSrc.value = persistLogoUrl(resData.logoUrl)
+      applyFavicon(logoSrc.value)
+    } else {
+      logoSrc.value = DEFAULT_LOGO
+      localStorage.removeItem('logoUrl')
+      applyFavicon(DEFAULT_LOGO)
     }
     if (resData?.systemName) {
       const name = normalizePlatformName(resData.systemName)
@@ -341,7 +438,7 @@ const handleReboot = () => {
     <aside class="sidebar" :class="{ 'is-collapse': isCollapse }">
       <div class="sidebar-header">
         <div class="logo">
-          <img class="logo-image" :src="logoSrc" alt="logo" />
+          <img class="logo-image" :src="logoSrc" alt="logo" @error="handleLogoError" />
           <span v-show="!isCollapse" class="logo-text">{{ platformName }}</span>
         </div>
         <button class="collapse-btn" @click="toggleCollapse">
@@ -419,9 +516,39 @@ const handleReboot = () => {
     <div class="main-content">
       <header class="main-header">
         <div class="header-left">
-          <!-- <h2 class="page-title">边缘智能中枢</h2> -->
+          <div class="global-metrics">
+            <span
+              class="metric-chip metric-network"
+              :title="`${t('metrics.downloadTitle')} / ${t('metrics.uploadTitle')}`"
+            >
+              <span class="metric-arrow metric-down">↓</span>
+              <span class="metric-value">{{ formattedMetrics.rx }}</span>
+              <span class="metric-arrow metric-up">↑</span>
+              <span class="metric-value">{{ formattedMetrics.tx }}</span>
+            </span>
+            <span class="metric-chip metric-decode" :title="t('metrics.decodeTitle')">
+              <span class="metric-label">{{ t('metrics.decode') }}</span>
+              <span class="metric-value">{{ formattedMetrics.decode }}</span>
+              <span class="metric-unit">FPS</span>
+            </span>
+            <span class="metric-chip metric-inference" :title="t('metrics.inferenceTitle')">
+              <span class="metric-label">{{ t('metrics.inference') }}</span>
+              <span class="metric-value">{{ formattedMetrics.inference }}</span>
+              <span class="metric-unit">FPS</span>
+            </span>
+            <span class="metric-chip metric-processed" :title="t('metrics.processedTitle')">
+              <span class="metric-label">{{ t('metrics.processed') }}</span>
+              <span class="metric-value">{{ formattedMetrics.processed }}</span>
+              <span class="metric-unit">{{ t('metrics.imagesPerSecond') }}</span>
+            </span>
+            <span class="metric-chip metric-streams" :title="t('metrics.streamsTitle')">
+              <span class="metric-label">{{ t('metrics.streams') }}</span>
+              <span class="metric-value">{{ runtimeMetrics.previewStreams }}</span>
+            </span>
+          </div>
         </div>
         <div class="header-right">
+          <NotificationCenter />
           <ThemeSwitcher />
           <button class="header-btn" @click="handleReboot">
               <el-icon><SwitchButton /></el-icon>
@@ -768,6 +895,63 @@ const handleReboot = () => {
 .header-left {
   display: flex;
   align-items: center;
+  flex: 1;
+  min-width: 0;
+}
+
+.global-metrics {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.metric-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-color);
+  border-radius: 6px;
+  background: var(--bg-primary);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+.metric-network {
+  gap: 3px;
+}
+
+.metric-label {
+  color: var(--text-secondary);
+}
+
+.metric-value {
+  color: var(--text-primary);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.metric-unit {
+  color: var(--text-secondary);
+  font-size: 10px;
+  font-weight: 500;
+}
+
+.metric-arrow {
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.metric-down {
+  color: var(--success-color);
+}
+
+.metric-up {
+  color: var(--primary-color);
 }
 
 .page-title {
@@ -946,6 +1130,30 @@ const handleReboot = () => {
 @keyframes spin {
   to {
     transform: rotate(360deg);
+  }
+}
+
+@media (max-width: 1440px) {
+  .metric-label {
+    display: none;
+  }
+}
+
+@media (max-width: 1200px) {
+  .metric-streams {
+    display: none;
+  }
+}
+
+@media (max-width: 980px) {
+  .metric-processed {
+    display: none;
+  }
+}
+
+@media (max-width: 820px) {
+  .global-metrics {
+    display: none;
   }
 }
 

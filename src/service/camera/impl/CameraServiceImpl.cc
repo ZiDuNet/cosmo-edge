@@ -10,17 +10,23 @@
 #include <fcntl.h>
 #include <linux/videodev2.h>
 #include <malloc.h>
+#include <netdb.h>
+#include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
 #include <exception>
 #include <filesystem>
 #include <nlohmann/json.hpp>
 #include <regex>
 
 #include "flow/channel/AlgChannel.h"
+#include "service/camera/StreamSlotManager.h"
+#include "flow/channel/MotionGate.h"
 #include "flow/channel/VideoEofPolicy.h"
 #include "flow/common/AlgDataRecord.h"
 #include "flow/common/FlowTaskUtil.h"
@@ -211,8 +217,9 @@ namespace {
             return false;
         }
 
-        // Simplistic port check for RTSP/HTTP (fallback to format parsing)
-        std::string ip;
+        // Parse the authority without resolving it yet; hostnames and IPv6
+        // literals are both valid camera addresses.
+        std::string host;
         int port = -1;
 
         auto protoPos = urlStr.find("://");
@@ -227,16 +234,32 @@ namespace {
             auto slashPos        = withoutProto.find("/");
             std::string hostPort = withoutProto.substr(0, slashPos);
 
-            auto colonPos = hostPort.find(":");
-            if (colonPos != std::string::npos) {
-                ip = hostPort.substr(0, colonPos);
-                try {
-                    port = std::stoi(hostPort.substr(colonPos + 1));
-                } catch (const std::exception& e) {
-                    LOG_WARN("Failed to parse port from '{}': {}", hostPort, e.what());
+            if (!hostPort.empty() && hostPort.front() == '[') {
+                const auto bracketEnd = hostPort.find(']');
+                if (bracketEnd != std::string::npos) {
+                    host = hostPort.substr(1, bracketEnd - 1);
+                    if (bracketEnd + 1 < hostPort.size() && hostPort[bracketEnd + 1] == ':') {
+                        try {
+                            port = std::stoi(hostPort.substr(bracketEnd + 2));
+                        } catch (const std::exception& e) {
+                            LOG_WARN("Failed to parse port from '{}': {}", hostPort, e.what());
+                        }
+                    }
                 }
             } else {
-                ip = hostPort;
+                auto colonPos = hostPort.find(":");
+                if (colonPos != std::string::npos) {
+                    host = hostPort.substr(0, colonPos);
+                    try {
+                        port = std::stoi(hostPort.substr(colonPos + 1));
+                    } catch (const std::exception& e) {
+                        LOG_WARN("Failed to parse port from '{}': {}", hostPort, e.what());
+                    }
+                } else {
+                    host = hostPort;
+                }
+            }
+            if (port < 0) {
                 if (urlStr.find("rtsp://") == 0)
                     port = 554;
                 else if (urlStr.find("https://") == 0)
@@ -246,69 +269,69 @@ namespace {
             }
         }
 
-        if (ip.empty() || port <= 0 || port > 65535) {
+        if (host.empty() || port <= 0 || port > 65535) {
             reason = "invalid_url";
             return false;
         }
 
-        // RAII wrapper: ensures socket fd is closed on all exit paths
-        struct ScopedSocket {
-            int fd;
-            explicit ScopedSocket(int f) : fd(f) {}
-            ~ScopedSocket() {
-                if (fd >= 0)
-                    ::close(fd);
-            }
-            ScopedSocket(const ScopedSocket&)            = delete;
-            ScopedSocket& operator=(const ScopedSocket&) = delete;
-        };
-
-        ScopedSocket sock(socket(AF_INET, SOCK_STREAM, 0));
-        if (sock.fd < 0)
-            return false;
-
-        struct sockaddr_in serv_addr;
-        memset(&serv_addr, 0, sizeof(serv_addr));
-        serv_addr.sin_family = AF_INET;
-        serv_addr.sin_port   = htons(port);
-
-        if (inet_pton(AF_INET, ip.c_str(), &serv_addr.sin_addr) <= 0) {
+        addrinfo hints{};
+        hints.ai_family    = AF_UNSPEC;
+        hints.ai_socktype  = SOCK_STREAM;
+        hints.ai_flags     = AI_ADDRCONFIG;
+        addrinfo* resolved = nullptr;
+        const auto service = std::to_string(port);
+        if (::getaddrinfo(host.c_str(), service.c_str(), &hints, &resolved) != 0 || resolved == nullptr) {
             reason = "unsupported_host";
             return false;
         }
+        std::unique_ptr<addrinfo, decltype(&::freeaddrinfo)> resolved_guard(resolved, ::freeaddrinfo);
 
-        // Set non-blocking
-        int flags = fcntl(sock.fd, F_GETFL, 0);
-        fcntl(sock.fd, F_SETFL, flags | O_NONBLOCK);
-
-        int res = connect(sock.fd, reinterpret_cast<struct sockaddr*>(&serv_addr), sizeof(serv_addr));
-        if (res == 0) {
-            return connected();
-        }
-        if (res < 0 && errno == EINPROGRESS) {
-            struct timeval tv;
-            tv.tv_sec  = 2;  // 2 sec timeout
-            tv.tv_usec = 0;
-            fd_set fdset;
-            FD_ZERO(&fdset);
-            FD_SET(sock.fd, &fdset);
-
-            res = select(sock.fd + 1, nullptr, &fdset, nullptr, &tv);
-            if (res > 0 && FD_ISSET(sock.fd, &fdset)) {
-                int lon          = 0;
-                socklen_t lonLen = sizeof(int);
-                if (getsockopt(sock.fd, SOL_SOCKET, SO_ERROR, static_cast<void*>(&lon), &lonLen) != 0)
-                    return false;
-                if (lon == 0) {
-                    return connected();
-                }
-                return socketFailure(lon);
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        int last_error      = ECONNREFUSED;
+        for (auto* candidate = resolved; candidate != nullptr; candidate = candidate->ai_next) {
+            const int fd = ::socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
+            if (fd < 0) {
+                last_error = errno;
+                continue;
             }
-            if (res == 0)
-                reason = "connection_timeout";
-            return false;
+            struct SocketGuard {
+                int fd;
+                ~SocketGuard() { ::close(fd); }
+            } socket_guard{fd};
+            const int flags = ::fcntl(fd, F_GETFL, 0);
+            (void)::fcntl(fd, F_SETFL, flags | O_NONBLOCK);
+
+            const int res = ::connect(fd, candidate->ai_addr, candidate->ai_addrlen);
+            if (res == 0) {
+                return connected();
+            }
+            if (res < 0 && errno == EINPROGRESS) {
+                const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(
+                    deadline - std::chrono::steady_clock::now());
+                if (remaining.count() <= 0) {
+                    last_error = ETIMEDOUT;
+                    break;
+                }
+                pollfd poll_fd{fd, POLLOUT, 0};
+                const int ready = ::poll(&poll_fd, 1, static_cast<int>(remaining.count()));
+                if (ready > 0 && (poll_fd.revents & POLLOUT) != 0) {
+                    int socket_error           = 0;
+                    socklen_t socket_error_len = sizeof(socket_error);
+                    if (::getsockopt(fd, SOL_SOCKET, SO_ERROR, &socket_error, &socket_error_len) == 0 &&
+                        socket_error == 0) {
+                        return connected();
+                    }
+                    last_error = socket_error != 0 ? socket_error : ECONNREFUSED;
+                } else if (ready == 0) {
+                    last_error = ETIMEDOUT;
+                } else if (errno != 0) {
+                    last_error = errno;
+                }
+            } else {
+                last_error = errno;
+            }
         }
-        return socketFailure(errno);
+        return socketFailure(last_error);
     }
 
 }  // namespace
@@ -332,6 +355,14 @@ bool CameraServiceImpl::ResolveSourceUrl(MsgCameraType sourceType, const std::st
         mediaUrl   = std::move(resolved.mediaUrl);
         return true;
     }
+    if (sourceType == MsgCameraType::MsgCameraTypeGuangtie) {
+        // Guangtie preview addresses are platform-issued, short-lived tokens.
+        // Keep the exact URL (including query parameters) for the demuxer and
+        // allow an empty value while the stream guard renews it.
+        logicalUrl = source;
+        mediaUrl   = source;
+        return true;
+    }
 
     logicalUrl = util::NormalizeRtspUrl(source);
     mediaUrl   = logicalUrl;
@@ -343,6 +374,11 @@ bool CameraServiceImpl::ResolveSourceUrl(MsgCameraType sourceType, const std::st
 // ============================================================
 
 CameraServiceImpl::CameraServiceImpl() {
+    camera::StreamSlotManager::Instance().SetYieldCallback([this](const std::string& channelId) {
+        if (auto channel = GetChannelInst(channelId)) {
+            channel->RequestStreamYield();
+        }
+    });
     LOG_INFO("{}", "CameraServiceImpl created (deferred init)");
 }
 
@@ -429,6 +465,26 @@ void CameraServiceImpl::InitCameraChannel(CameraEntityPtr camera) {
     // Actual Start is deferred until an analysis task is enabled, saving NPU and bandwidth.
     ServiceRegistry::Instance().Get<ITaskLifecycle>().TaskCreate(
         camera->videoChannelId, camera->videoChannelId, camera->channel_task_, action_alg);
+    if (auto channel = ServiceRegistry::Instance().Get<ITaskChannel>().GetChannelInst(
+            camera->videoChannelId)) {
+        channel->SetDecoderMode(camera->decoder);
+        channel->SetStreamAdmission(static_cast<MsgCameraType>(camera->channelType) ==
+                                    MsgCameraType::MsgCameraTypeGuangtie);
+        MotionGateConfig gate;
+        gate.enabled              = camera->motionGateEnabled;
+        gate.sensitivity          = camera->motionGateSensitivity;
+        gate.minAreaPercent       = camera->motionGateMinAreaPercent;
+        gate.heartbeatSeconds     = camera->motionGateHeartbeatSec;
+        gate.sampleIntervalFrames = camera->motionGateSampleInterval;
+        if (camera->motionGateMode == "motion") {
+            gate.mode = MotionGateMode::kRequireMotion;
+        } else if (camera->motionGateMode == "always") {
+            gate.mode = MotionGateMode::kAlways;
+        } else {
+            gate.mode = MotionGateMode::kHeartbeat;
+        }
+        channel->SetMotionGateConfig(gate);
+    }
     ServiceRegistry::Instance().Get<ITaskChannel>().TaskChannelSetUrl(camera->videoChannelId,
                                                                       camera->channel_url_);
     LOG_INFO("[{}] CameraChannel Init", camera->videoChannelId);
@@ -474,10 +530,35 @@ void CameraServiceImpl::DestroyCameraChannel(CameraEntityPtr camera) {
 //  Per-camera task list persistence (inlined from CameraTaskMng)
 // ============================================================
 
-bool CameraServiceImpl::SaveCameraTaskList(const CameraEntityPtr& camera) {
+bool CameraServiceImpl::SaveCameraTaskList(const CameraEntityPtr& camera, bool allow_empty) {
     auto path =
         (std::filesystem::path(cosmo::path::GetCfgPath(camera->conf_file_path_)) / camera->conf_task_list_)
             .string();
+
+    // Never replace a non-empty persisted task list with an empty one unless the
+    // caller explicitly deleted the last binding.  Startup-time pruning used to
+    // silently destroy user bindings whenever an algorithm/model was temporarily
+    // unavailable; this guard keeps the last good file recoverable.
+    if (camera->tasks_.empty() && !allow_empty) {
+        std::error_code ec;
+        const auto size = std::filesystem::file_size(path, ec);
+        if (!ec && size > 4) {
+            LOG_ERRO("[{}] Refusing to overwrite non-empty task list with empty content: {}",
+                     camera->videoChannelId, path);
+            return true;
+        }
+    }
+
+    // Keep the previous generation next to the live file.  Task lists are tiny,
+    // and the backup makes a bad batch operation recoverable without a full
+    // camera-config rollback.
+    if (!camera->tasks_.empty()) {
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) {
+            std::filesystem::copy_file(path, path + ".bak",
+                                       std::filesystem::copy_options::overwrite_existing, ec);
+        }
+    }
     return util::SaveStructToJsonFile(path, camera->tasks_);
 }
 
@@ -486,14 +567,23 @@ void CameraServiceImpl::LoadCameraTaskList(CameraEntityPtr camera) {
         (std::filesystem::path(cosmo::path::GetCfgPath(camera->conf_file_path_)) / camera->conf_task_list_)
             .string();
     (void)util::LoadStructFromJsonFile(cfgPath, camera->tasks_);
-    for (auto it = camera->tasks_.begin(); it != camera->tasks_.end();) {
-        auto alg_temp = MakeCameraTask(camera, *it);
+    for (auto& task : camera->tasks_) {
+        if (!task) {
+            continue;
+        }
+        if (task->task_id_.empty()) {
+            task->task_id_ = ChannelAlgIdToTaskId(camera->videoChannelId, task->algorithm_code_);
+        }
+        auto alg_temp = MakeCameraTask(camera, task);
         if (util::ErrorEnum::Success != alg_temp) {
-            auto algCode = (*it)->algorithm_code_;
-            it           = camera->tasks_.erase(it);
-            LOG_WARN("{} Make Task failed", algCode);
-        } else {
-            it++;
+            // Algorithm packages and model resources can still be being loaded
+            // or temporarily unavailable when a camera config is restored.
+            // Keep the binding and retry lazily on the next enable/save instead
+            // of persisting a truncated task list.
+            task->status_.store(CameraTaskStatus::kAbnormal, std::memory_order_release);
+            LOG_WARN("[{}/{}] Task binding kept for retry, unit status:{}", camera->videoChannelId,
+                     task->algorithm_code_, static_cast<uint32_t>(alg_temp));
+            continue;
         }
     }
 }
@@ -827,6 +917,12 @@ void CameraServiceImpl::ProbeCameraOnlineStatusNow(const CameraEntityPtr& camera
         }
     } else if (type == MsgCameraType::MsgCameraTypeGb28181) {
         connected = ServiceRegistry::Instance().Get<IGb28181SourceService>().IsStreamActive(logical_source);
+    } else if (type == MsgCameraType::MsgCameraTypeGuangtie) {
+        if (source.empty()) {
+            reason = "stream_not_ready";
+        } else {
+            connected = CheckUrlConnectivity(source, reason);
+        }
     } else {
         connected = CheckUrlConnectivity(source, reason);
     }
@@ -850,6 +946,14 @@ void CameraServiceImpl::ProbeCameraOnlineStatusNow(const CameraEntityPtr& camera
 // ============================================================
 
 void CameraServiceImpl::LoadConfig() {
+    if (const char* max_count = std::getenv("COSMO_CAMERA_MAX_COUNT");
+        max_count != nullptr && max_count[0] != '\0') {
+        const long parsed = std::strtol(max_count, nullptr, 10);
+        if (parsed > 0) {
+            max_camera_count_ = static_cast<size_t>(std::min<long>(parsed, 4096));
+        }
+        LOG_INFO("Camera count limit: {}", max_camera_count_);
+    }
     cameras_       = detail::CameraConfigPersistence::LoadConfig(conf_file_path_, conf_file_name_);
     int max_number = -1;
     for (const auto& camera : cameras_) {
@@ -1017,6 +1121,7 @@ void CameraServiceImpl::InitCameraEntities() {
     }
     LOG_INFO("{}", "CameraServiceImpl InitCameraEntities");
     LoadConfig();
+    LoadGroups();
     timer_ = std::make_unique<PeriodicTimer>("CameraMngTimer");
     timer_->Start();
     task_monitor_task_id_ = timer_->Schedule([this]() { CameraTaskMonitor(); }, kTaskMonitorIntervalMs);
@@ -1036,10 +1141,46 @@ void from_json(const nlohmann::json& j, CameraEntity& v) {
         j.at("channelCode").get_to(v.channelCode);
     if (j.contains("channelType") && !j["channelType"].is_null())
         j.at("channelType").get_to(v.channelType);
+    if (j.contains("decoder") && !j["decoder"].is_null())
+        j.at("decoder").get_to(v.decoder);
+    if (j.contains("motionGateEnabled") && !j["motionGateEnabled"].is_null())
+        j.at("motionGateEnabled").get_to(v.motionGateEnabled);
+    if (j.contains("motionGateMode") && !j["motionGateMode"].is_null())
+        j.at("motionGateMode").get_to(v.motionGateMode);
+    if (j.contains("motionGateSensitivity") && !j["motionGateSensitivity"].is_null())
+        j.at("motionGateSensitivity").get_to(v.motionGateSensitivity);
+    if (j.contains("motionGateMinAreaPercent") && !j["motionGateMinAreaPercent"].is_null())
+        j.at("motionGateMinAreaPercent").get_to(v.motionGateMinAreaPercent);
+    if (j.contains("motionGateHeartbeatSec") && !j["motionGateHeartbeatSec"].is_null())
+        j.at("motionGateHeartbeatSec").get_to(v.motionGateHeartbeatSec);
+    if (j.contains("motionGateSampleInterval") && !j["motionGateSampleInterval"].is_null())
+        j.at("motionGateSampleInterval").get_to(v.motionGateSampleInterval);
     if (j.contains("url") && !j["url"].is_null())
         j.at("url").get_to(v.url);
     if (j.contains("channelName") && !j["channelName"].is_null())
         j.at("channelName").get_to(v.channelName);
+    if (j.contains("channelGroup") && !j["channelGroup"].is_null())
+        j.at("channelGroup").get_to(v.channelGroup);
+    if (j.contains("groupId") && !j["groupId"].is_null())
+        j.at("groupId").get_to(v.groupId);
+    if (j.contains("guangtieIndexCode") && !j["guangtieIndexCode"].is_null())
+        j.at("guangtieIndexCode").get_to(v.guangtieIndexCode);
+    if (j.contains("guangtieRegionIndexCode") && !j["guangtieRegionIndexCode"].is_null())
+        j.at("guangtieRegionIndexCode").get_to(v.guangtieRegionIndexCode);
+    if (j.contains("guangtieRegionName") && !j["guangtieRegionName"].is_null())
+        j.at("guangtieRegionName").get_to(v.guangtieRegionName);
+    if (j.contains("guangtieProtocol") && !j["guangtieProtocol"].is_null())
+        j.at("guangtieProtocol").get_to(v.guangtieProtocol);
+    if (j.contains("guangtieStatusName") && !j["guangtieStatusName"].is_null())
+        j.at("guangtieStatusName").get_to(v.guangtieStatusName);
+    if (j.contains("guangtieStreamType") && !j["guangtieStreamType"].is_null())
+        j.at("guangtieStreamType").get_to(v.guangtieStreamType);
+    if (j.contains("guangtieTokenExpireAt") && !j["guangtieTokenExpireAt"].is_null())
+        j.at("guangtieTokenExpireAt").get_to(v.guangtieTokenExpireAt);
+    if (j.contains("guangtieLastRefreshAt") && !j["guangtieLastRefreshAt"].is_null())
+        j.at("guangtieLastRefreshAt").get_to(v.guangtieLastRefreshAt);
+    if (j.contains("guangtieGuardEnabled") && !j["guangtieGuardEnabled"].is_null())
+        j.at("guangtieGuardEnabled").get_to(v.guangtieGuardEnabled);
 }
 
 // Custom from_json for shared_ptr<CameraEntity> — CameraEntity is non-movable
@@ -1054,8 +1195,26 @@ void to_json(nlohmann::json& j, const CameraEntity& v) {
     j["videoChannelId"] = v.videoChannelId;
     j["channelCode"]    = v.channelCode;
     j["channelType"]    = v.channelType;
+    j["decoder"]        = v.decoder;
+    j["motionGateEnabled"]        = v.motionGateEnabled;
+    j["motionGateMode"]           = v.motionGateMode;
+    j["motionGateSensitivity"]    = v.motionGateSensitivity;
+    j["motionGateMinAreaPercent"] = v.motionGateMinAreaPercent;
+    j["motionGateHeartbeatSec"]   = v.motionGateHeartbeatSec;
+    j["motionGateSampleInterval"] = v.motionGateSampleInterval;
     j["url"]            = v.url;
     j["channelName"]    = v.channelName;
+    j["channelGroup"]            = v.channelGroup;
+    j["groupId"]                 = v.groupId;
+    j["guangtieIndexCode"]       = v.guangtieIndexCode;
+    j["guangtieRegionIndexCode"] = v.guangtieRegionIndexCode;
+    j["guangtieRegionName"]      = v.guangtieRegionName;
+    j["guangtieProtocol"]        = v.guangtieProtocol;
+    j["guangtieStatusName"]      = v.guangtieStatusName;
+    j["guangtieStreamType"]      = v.guangtieStreamType;
+    j["guangtieTokenExpireAt"]   = v.guangtieTokenExpireAt;
+    j["guangtieLastRefreshAt"]   = v.guangtieLastRefreshAt;
+    j["guangtieGuardEnabled"]    = v.guangtieGuardEnabled;
 }
 
 }  // namespace cosmo::service

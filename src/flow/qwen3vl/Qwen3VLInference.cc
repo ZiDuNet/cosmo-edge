@@ -48,6 +48,15 @@ namespace {
         return ss.str();
     }
 
+    std::string BuildStructuredPrompt(const std::string& keywords) {
+        std::ostringstream ss;
+        ss << keywords << "\n"
+           << "请以 JSON 对象输出，字段为 decision(是/否/不确定)、category(类别)、"
+              "severity(低/中/高)、confidence(0到1数字)、description(描述)、suggestions(字符串数组)。"
+              "不要输出 JSON 以外的内容。";
+        return ss.str();
+    }
+
 }  // namespace
 
 // Must match the definition in Qwen3VLWorker.cc
@@ -85,6 +94,11 @@ void Qwen3VLWorker::CollectInferEntries(std::vector<AlgDataPtr>& alg_datas,
         auto task_params   = GetTaskParams(tid);
         std::string kw     = task_params.prompt.empty() ? std::string("目标") : task_params.prompt;
         std::string prompt = BuildJudgePrompt(kw, task_params.advanced_mode);
+        if (task_params.output_mode == Qwen3VLOutputMode::DESCRIBE) {
+            prompt = kw;
+        } else if (task_params.output_mode == Qwen3VLOutputMode::STRUCTURED) {
+            prompt = BuildStructuredPrompt(kw);
+        }
 
         std::vector<MsgTaskArea> areas;
         {
@@ -143,7 +157,10 @@ bool Qwen3VLWorker::RunBatchInference(std::vector<InferEntry>& entries, std::vec
     bool ok = true;
     for (const auto& [taskId, indexes] : groups) {
         auto task_params             = entries[indexes.front()].parameters;
-        task_params.generation_style = Qwen3VLGenerationStyle::RIGOROUS;
+        if (task_params.output_mode == Qwen3VLOutputMode::JUDGE ||
+            task_params.output_mode == Qwen3VLOutputMode::STRUCTURED) {
+            task_params.generation_style = Qwen3VLGenerationStyle::RIGOROUS;
+        }
         ApplyGenerationStyle(task_params);
 
         std::vector<VideoFramePtr> images;
@@ -213,21 +230,76 @@ void Qwen3VLWorker::ProcessInferResults(std::vector<InferEntry>& entries,
     }
 
     for (size_t i = 0; i < entries.size() && i < results.size(); i++) {
-        auto& entry       = entries[i];
-        auto& result      = results[i];
-        const auto visual = entry.parameters.visual_judgment;
-        bool is_valid =
-            visual ? visual->Run()->Active() && (!entry.visual_result || entry.visual_result->Retain())
-                   : ParseJudgeYesNoTrue(result.text);
+        auto& entry  = entries[i];
+        auto& result = results[i];
 
         std::string tid  = entry.resolved_task_id;
         auto task_params = entry.parameters;
         std::string kw   = task_params.prompt.empty() ? std::string("目标") : task_params.prompt;
 
+        const auto output_mode = task_params.output_mode;
+        const bool judge_mode  = output_mode == Qwen3VLOutputMode::JUDGE;
+        const auto visual      = judge_mode ? entry.parameters.visual_judgment : nullptr;
+        const bool is_valid =
+            judge_mode ? (visual ? visual->Run()->Active() &&
+                                       (!entry.visual_result || entry.visual_result->Retain())
+                                 : ParseJudgeYesNoTrue(result.text))
+                       : true;
+
         LOG_INFO("{}[{} {}] Qwen3VL judge taskId:{} crop_roi:[{},{},{},{}] isDetBox:{} is_valid:{} text:{}",
                  kTag, alg_code_, uuid, tid, entry.crop_info.roi.x, entry.crop_info.roi.y,
                  entry.crop_info.roi.width, entry.crop_info.roi.height, entry.crop_info.is_det_box, is_valid,
                  result.text);
+
+        // Non-judge output modes are pass-through. They carry VLM evidence to
+        // the terminal output node (patrol / annotation) instead of producing
+        // an alarm on the "事件上报" terminal.
+        if (!judge_mode) {
+            DataAlarmUnit unit;
+            unit.flowActionId = GetTaskFlowActionId(tid);
+            unit.areaId       = entry.crop_info.area_id;
+            unit.trackId      = -1;
+            unit.strTrackId   = util::GenerateUUID();
+            unit.reportType   = OnEventsReportType::Trigger;
+            unit.bLlmPrejudged = true;
+
+            VlmResult answer;
+            answer.nodeId      = unit.flowActionId;
+            answer.targetId    = unit.strTrackId;
+            answer.modelCode   = task_params.open_ai_config.Enabled() ? task_params.open_ai_config.model
+                                                                     : alg_code_;
+            answer.question    = kw;
+            answer.frameIndex  = std::to_string(entry.data->chanDataDec.frame->GetFrameIndex());
+            answer.timestamp   = std::to_string(entry.data->chanDataDec.frame->GetTimestamp());
+            answer.durationMs  = result.duration_ms;
+            answer.batchSize   = result.batch_size;
+            if (output_mode == Qwen3VLOutputMode::STRUCTURED) {
+                const auto structured = OpenAiVlmClient::ParseStructuredResult(result.text);
+                answer.decision       = structured.decision;
+                answer.category       = structured.category;
+                answer.severity       = structured.severity;
+                answer.description    = structured.description.empty() ? structured.raw_text
+                                                                      : structured.description;
+                answer.suggestions    = structured.suggestions;
+                answer.confidence     = structured.confidence;
+                answer.needHumanReview = structured.need_human_review;
+                answer.answer          = structured.raw_text.empty() ? result.text : structured.raw_text;
+            } else {
+                answer.decision    = "described";
+                answer.answer      = result.text;
+                answer.description = result.text;
+            }
+            unit.vlmResults.push_back(std::move(answer));
+
+            auto orig_fr = entry.data->chanDataDec.frame;
+            unit.box.x   = 0;
+            unit.box.y   = 0;
+            unit.box.width  = static_cast<int>(orig_fr->GetWidth());
+            unit.box.height = static_cast<int>(orig_fr->GetHeight());
+            unit.boxs.emplace_back(unit.box);
+            entry.data->taskDataAlarm.alarmData->alarms.push_back(std::move(unit));
+            continue;
+        }
 
         if (is_valid) {
             auto& data = entry.data;

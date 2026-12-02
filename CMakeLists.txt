@@ -103,6 +103,15 @@ endif()
 option(COSMO_NN_USE_SOPHON_BACKEND "Enable Sophon TPU backend" ON)
 option(COSMO_NN_USE_CPU_BACKEND "Enable CPU inference backend (ONNX Runtime)" OFF)
 option(COSMO_NN_USE_RKNN_BACKEND "Enable Rockchip RKNN backend" OFF)
+# Additive accelerators on top of the CPU/host base. They share the same
+# preprocessing graph and are selected at runtime per model.
+option(COSMO_NN_USE_CUDA_BACKEND "Enable ONNX Runtime CUDA/TensorRT execution providers" OFF)
+option(COSMO_NN_USE_AMD_BACKEND "Enable ONNX Runtime ROCm/MIGraphX/VitisAI execution providers" OFF)
+option(COSMO_NN_USE_OPENVINO_BACKEND "Enable the OpenVINO inference backend" OFF)
+
+if(COSMO_NN_USE_CUDA_BACKEND OR COSMO_NN_USE_AMD_BACKEND OR COSMO_NN_USE_OPENVINO_BACKEND)
+    set(COSMO_NN_USE_CPU_BACKEND ON CACHE BOOL "CPU/host base required by accelerators" FORCE)
+endif()
 
 set(_cosmo_nn_backend_count 0)
 foreach(_nn_backend_option
@@ -133,6 +142,19 @@ elseif(COSMO_NN_USE_RKNN_BACKEND)
         COSMO_NN_USE_RKNN_BACKEND
         COSMO_NN_USE_HOST_BACKEND
         COSMO_NN_USE_RAW_MODEL_BACKEND)
+endif()
+
+if(COSMO_NN_USE_CUDA_BACKEND)
+    add_compile_definitions(COSMO_NN_USE_CUDA_BACKEND)
+endif()
+if(COSMO_NN_USE_AMD_BACKEND)
+    add_compile_definitions(COSMO_NN_USE_AMD_BACKEND)
+endif()
+if(COSMO_NN_USE_CUDA_BACKEND OR COSMO_NN_USE_AMD_BACKEND)
+    add_compile_definitions(COSMO_NN_USE_ORT_GPU_BACKEND)
+endif()
+if(COSMO_NN_USE_OPENVINO_BACKEND)
+    add_compile_definitions(COSMO_NN_USE_OPENVINO_BACKEND)
 endif()
 
 # A target package is always chip-specific even when several chips share one
@@ -504,6 +526,9 @@ endif()
 if(COSMO_NN_USE_CPU_BACKEND)
     include(cmake/onnxruntime.cmake)
 endif()
+if(COSMO_NN_USE_OPENVINO_BACKEND)
+    include(cmake/openvino.cmake)
+endif()
 if(COSMO_NN_USE_RKNN_BACKEND)
     include(cmake/rknn.cmake)
     include(cmake/rkllm.cmake)
@@ -513,6 +538,16 @@ if(COSMO_MEDIA_USE_ROCKCHIP_BACKEND)
 endif()
 include(cmake/pcap.cmake)
 include(cmake/srs.cmake)
+
+#Optional PostgreSQL backend. SQLite remains the default; libpq is only
+#needed when COSMO_DB_BACKEND=postgres.
+find_package(PostgreSQL QUIET)
+if(PostgreSQL_FOUND)
+    message(STATUS "PostgreSQL backend: libpq ${PostgreSQL_VERSION_STRING}")
+else()
+    message(STATUS "PostgreSQL backend: libpq not found (SQLite remains fully functional)")
+endif()
+
 #Header - only third - party libraries
 add_library(nlohmann INTERFACE)
 target_include_directories(nlohmann SYSTEM INTERFACE ${CMAKE_SOURCE_DIR}/3rd/include)
@@ -615,6 +650,10 @@ set(COMMON_LIBS
     pthread dl m
 )
 
+if(PostgreSQL_FOUND)
+    list(APPEND COMMON_LIBS PostgreSQL::PostgreSQL)
+endif()
+
 #Backend - specific link libraries
 if(COSMO_NN_USE_SOPHON_BACKEND)
     list(APPEND COMMON_LIBS bmlib bmrt bmcv bmvd bmvenc)
@@ -627,6 +666,9 @@ if(COSMO_NN_USE_RKNN_BACKEND)
 endif()
 if(COSMO_NN_USE_RKLLM_BACKEND)
     list(APPEND COMMON_LIBS rkllmrt)
+endif()
+if(COSMO_NN_USE_OPENVINO_BACKEND)
+    list(APPEND COMMON_LIBS ${COSMO_OPENVINO_LINK_LIBS})
 endif()
 if(COSMO_MEDIA_USE_ROCKCHIP_BACKEND)
     list(APPEND COMMON_LIBS rockchip_mpp rockchip_rga)
@@ -653,6 +695,12 @@ endif()
 if(COSMO_NN_USE_RKNN_BACKEND)
     set_target_properties(${EXECUTABLE_NAME} PROPERTIES
         BUILD_RPATH "${COSMO_RKNN_ROOT}/lib"
+        INSTALL_RPATH "$ORIGIN/../lib")
+endif()
+if(COSMO_NN_USE_OPENVINO_BACKEND)
+    set_property(TARGET ${EXECUTABLE_NAME} APPEND PROPERTY
+        BUILD_RPATH "${OV_LIB_DIR}")
+    set_target_properties(${EXECUTABLE_NAME} PROPERTIES
         INSTALL_RPATH "$ORIGIN/../lib")
 endif()
 if(COSMO_MEDIA_USE_ROCKCHIP_BACKEND)

@@ -1,5 +1,5 @@
 export default [
-  // ── 核心（无标题） ──────────────
+  // ── 运行总览 ──────────────
   {
     index: '/home',
     titleKey: 'nav.home',
@@ -7,38 +7,40 @@ export default [
     section: 'core',
   },
 
-  // ── 分析展示 ──────────────────
+  // ── 接入与监控 ──────────────
+  {
+    index: '/videoAccess',
+    titleKey: 'nav.videoAccess',
+    icon: 'el-icon-video-camera',
+    section: 'access'
+  },
   {
     index: '/bigScreen/warnningScreen',
     titleKey: 'nav.liveDisplay',
     icon: 'el-icon-view',
-    section: 'display',
+    section: 'access',
   },
   {
     index: '/imageAnalysis',
     titleKey: 'nav.imageAnalysis',
     icon: 'el-icon-picture-outline',
-    section: 'display',
+    section: 'access',
   },
 
-  // ── 任务配置 ──────────────────
-  {
-    index: '/videoAccess',
-    titleKey: 'nav.videoAccess',
-    icon: 'el-icon-video-camera',
-    section: 'task'
-  },
+  // ── 任务编排 ──────────────
   {
     index: '/gam/countManagement',
     titleKey: 'nav.sceneTasks',
     icon: 'el-icon-monitor',
     section: 'task',
   },
+
+  // ── 事件中心 ──────────────
   {
     index: '/eventQuery',
     titleKey: 'nav.eventCenter',
     icon: 'el-icon-document',
-    section: 'task',
+    section: 'event',
     children: [
       {
         index: '/eventQuery/alarmRecord',
@@ -59,11 +61,17 @@ export default [
     ]
   },
 
-  // ── 资源 ──────────────────────
+  // ── 模型与 AI ──────────────
   {
     index: '/gam/atomicModel',
     titleKey: 'nav.modelRepository',
     icon: 'el-icon-box',
+    section: 'resource',
+  },
+  {
+    index: '/cloudModel',
+    titleKey: 'nav.cloudModel',
+    icon: 'el-icon-magic-stick',
     section: 'resource',
   },
   {
@@ -89,7 +97,7 @@ export default [
     ]
   },
 
-  // ── 系统 ──────────────────────
+  // ── 系统与联动 ──────────────
   {
     index: '/dataDocking/index',
     titleKey: 'nav.dataDocking',
@@ -143,6 +151,11 @@ export default [
       {
         index: '/systemManagement/customConfig',
         titleKey: 'nav.personalization'
+      },
+      {
+        index: '/systemManagement/userManagement',
+        titleKey: 'nav.userManagement',
+        adminOnly: true
       }
     ]
   }

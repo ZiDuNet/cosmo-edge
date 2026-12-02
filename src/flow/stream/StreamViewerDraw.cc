@@ -308,6 +308,17 @@ namespace {
 
 VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewInfo info) {
     PrepareTargetLayoutState();
+    // The label composition is authored for a 1280 px wide preview. Never
+    // shrink below it (low-resolution previews already carry proportionally
+    // large labels) and enlarge it moderately on 1080p sources, where the
+    // absolute font sizes would otherwise read as a few pixels.
+    osd_scale_ = std::clamp(static_cast<float>(width_) / 1280.0F, 1.0F, 1.75F);
+    // Without a glyph renderer every text call returns before painting, while
+    // label backgrounds are still filled. Skip the whole label layer instead of
+    // leaving textless dark panels on top of the video.
+    auto& registry = service::ServiceRegistry::Instance();
+    const bool textReady = !registry.Has<media::IOsdTextRenderer>() ||
+                           registry.Get<media::IOsdTextRenderer>().IsReady();
     // The Sophon backend accepts at most 128 line segments per call. In
     // particular, sharing a semantic color between targets must not truncate
     // all boxes after the first full batch.
@@ -320,11 +331,11 @@ VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewI
             std::vector<std::pair<util::Point, util::Point>> batch(group.lines.begin() + offset,
                                                                    group.lines.begin() + end);
             if (group.cornerOutline)
-                osd.OSDDrawLinesFine(batch, {17, 42, 46}, group.lineWidth + 2, 232);
+                osd.OSDDrawLinesFine(batch, {17, 42, 46}, Scaled(group.lineWidth) + Scaled(2), 232);
             if (group.fine)
-                osd.OSDDrawLinesFine(std::move(batch), group.color, group.lineWidth, group.opacity);
+                osd.OSDDrawLinesFine(std::move(batch), group.color, Scaled(group.lineWidth), group.opacity);
             else
-                osd.OSDDrawLines(std::move(batch), group.color, group.lineWidth);
+                osd.OSDDrawLines(std::move(batch), group.color, Scaled(group.lineWidth));
         }
     }
 
@@ -334,13 +345,50 @@ VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewI
         if (text.targetBox)
             targetBoxes.push_back(*text.targetBox);
     }
+    const auto isTargetText = [](const StreamOverviewText& text) {
+        return std::any_of(text.posTexts.begin(), text.posTexts.end(),
+                           [](const auto& row) { return row.targetLabel.has_value(); });
+    };
+    // Only a few targets per frame get the full information card. The rest keep
+    // a compact label, otherwise a busy street scene turns into a wall of dark
+    // panels that hides the video instead of annotating it.
+    constexpr size_t kMaxTargetCards = 3;
+    std::set<size_t> cardTexts;
+    if (textReady) {
+        std::vector<std::pair<int64_t, size_t>> ranked;
+        for (size_t i = 0; i < info.texts.size(); ++i) {
+            const auto& text = info.texts[i];
+            if (!isTargetText(text))
+                continue;
+            int64_t area = 0;
+            if (text.targetBox)
+                area = int64_t(text.targetBox->width) * int64_t(text.targetBox->height);
+            const bool joint =
+                std::any_of(text.posTexts.begin(), text.posTexts.end(),
+                            [](const auto& row) { return row.targetLabel && row.targetLabel->jointAttribute; });
+            ranked.emplace_back(joint ? area + (int64_t(1) << 40) : area, i);
+        }
+        std::stable_sort(ranked.begin(), ranked.end(),
+                         [](const auto& a, const auto& b) { return a.first > b.first; });
+        for (size_t i = 0; i < std::min(kMaxTargetCards, ranked.size()); ++i)
+            cardTexts.insert(ranked[i].second);
+    }
     // One additional row for the original source-frame bounding-box size.
     size_t maxLine = 7;
-    for (auto& text : info.texts) {
-        if (std::any_of(text.posTexts.begin(), text.posTexts.end(),
-                        [](const auto& row) { return row.targetLabel.has_value(); })) {
+    for (size_t textIndex = 0; textIndex < info.texts.size(); ++textIndex) {
+        auto& text = info.texts[textIndex];
+        if (!textReady) {
+            continue;
+        }
+        if (isTargetText(text) && cardTexts.count(textIndex) > 0) {
             DrawTargetPanel(text, targetBoxes, occupiedLabels);
             continue;
+        }
+        if (isTargetText(text)) {
+            // Compact one-line label for secondary targets: drop the extra
+            // attribute rows so the chip stays a single row above the box.
+            if (text.posTexts.size() > 1)
+                text.posTexts.resize(1);
         }
         size_t textsSize = text.posTexts.size();
         if (textsSize < 1) {
@@ -357,33 +405,35 @@ VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewI
         if (text.posTexts[0].attrPriority == VideoOverviewAttrPriority::kConfidence && width_ > 12 &&
             height_ > 12) {
             int panelWidth  = 0;
-            int panelHeight = 6;
+            int panelHeight = Scaled(6);
             for (size_t i = 0; i < lines; ++i) {
                 auto& row  = text.posTexts[i];
-                row.text   = FitTextToWidth(row, std::max(0, width_ - 14));
+                row.text   = FitTextToWidth(row, std::max(0, width_ - Scaled(14)));
                 panelWidth = std::max(panelWidth, GetTextWidth(row));
                 StreamOverviewAttr attr;
                 AttrToColor(row.attrPriority, attr);
-                panelHeight += attr.lineDiff;
+                panelHeight += Scaled(attr.lineDiff);
             }
-            panelWidth = std::min(width_, panelWidth + 10);
-            if (panelWidth <= 10 || panelHeight > height_)
+            panelWidth = std::min(width_, panelWidth + Scaled(10));
+            if (panelWidth <= Scaled(10) || panelHeight > height_)
                 continue;
             const int panelX = std::clamp(x, 0, width_ - panelWidth);
             const int panelY =
-                std::clamp(y >= panelHeight ? y - panelHeight : y + 2, 0, height_ - panelHeight);
-            osd.OSDDrawFilledRect({panelX, panelY, panelWidth, panelHeight}, {16, 22, 36}, 232);
-            osd.OSDDrawFilledRect({panelX, panelY + 3, 2, std::max(0, panelHeight - 6)}, {34, 211, 238}, 255);
-            int rowY = panelY + 3;
+                std::clamp(y >= panelHeight ? y - panelHeight : y + Scaled(2), 0, height_ - panelHeight);
+            osd.OSDDrawFilledRect({panelX, panelY, panelWidth, panelHeight}, {16, 22, 36}, 196);
+            osd.OSDDrawFilledRect({panelX, panelY + Scaled(3), Scaled(2),
+                                   std::max(0, panelHeight - Scaled(6))},
+                                  {34, 211, 238}, 255);
+            int rowY = panelY + Scaled(3);
             for (size_t i = 0; i < lines; ++i) {
                 auto& row = text.posTexts[i];
                 StreamOverviewAttr attr;
                 AttrToColor(row.attrPriority, attr);
                 if (row.hasColor)
                     attr.color = row.color;
-                osd.OSDDrawTextEx(panelX + 7, rowY, row.text, attr.color, attr.fontSize, {0, 0, 0}, 0, true,
-                                  0);
-                rowY += attr.lineDiff;
+                osd.OSDDrawTextEx(panelX + Scaled(7), rowY, row.text, attr.color, Scaled(attr.fontSize),
+                                  {0, 0, 0}, 0, true, 0);
+                rowY += Scaled(attr.lineDiff);
             }
             continue;
         }
@@ -393,7 +443,7 @@ VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewI
         for (size_t i = 0; i < lines; i++) {
             StreamOverviewAttr lineAttr;
             AttrToColor(text.posTexts[i].attrPriority, lineAttr);
-            totalHight += lineAttr.lineDiff;
+            totalHight += Scaled(lineAttr.lineDiff);
         }
         // enough space above
         if (y > totalHight) {
@@ -403,13 +453,13 @@ VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewI
 
         int maxTextLen = 0;
         for (size_t i = 0; i < lines; ++i) {
-            text.posTexts[i].text = FitTextToWidth(text.posTexts[i], std::max(0, width_ - 20));
+            text.posTexts[i].text = FitTextToWidth(text.posTexts[i], std::max(0, width_ - Scaled(20)));
             maxTextLen            = std::max(maxTextLen, GetTextWidth(text.posTexts[i]));
         }
 
         if (x + maxTextLen >= width_) {
             // move to the left
-            x = std::max(0, width_ - maxTextLen - 10);
+            x = std::max(0, width_ - maxTextLen - Scaled(10));
         }
 
         if (x < 0 || y < 0) {
@@ -429,13 +479,14 @@ VideoFramePtr StreamViewerOverview::FrameOverview(VideoFramePtr frame, OverviewI
             if (textEl.hasBgColor) {
                 // semi-transparent bg + outline: handled by OSDDrawTextEx in CPU blend pass
                 service::ServiceRegistry::Instance().Get<service::IVideoFrameOSD>().OSDDrawTextEx(
-                    x, y, textEl.text, attr.color, attr.fontSize, textEl.bgColor, 199, true, 4);
+                    x, y, textEl.text, attr.color, Scaled(attr.fontSize), textEl.bgColor,
+                    199, true, Scaled(4));
             } else {
                 // outline even without bg for better readability
                 service::ServiceRegistry::Instance().Get<service::IVideoFrameOSD>().OSDDrawTextEx(
-                    x, y, textEl.text, attr.color, attr.fontSize, {0, 0, 0}, 0, true, 0);
+                    x, y, textEl.text, attr.color, Scaled(attr.fontSize), {0, 0, 0}, 0, true, 0);
             }
-            y += attr.lineDiff;
+            y += Scaled(attr.lineDiff);
         }
     }
     return frame;
@@ -547,13 +598,14 @@ static const StreamOverviewTextEl::TargetLabel* ProminentJointAttribute(
 void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
                                            const std::vector<util::Box>& targetBoxes,
                                            std::vector<util::Box>& occupiedLabels) {
-    constexpr int kMargin = 4, kPadding = 8, kColumnGap = 14;
-    constexpr int kPrimaryFont = 20, kSecondaryFont = 17, kProminentFont = 19;
-    constexpr int kPrimaryScoreFont = 18;
-    constexpr int kIdFont = 13, kPercentFont = 15, kSizeHeight = 13;
-    constexpr int kPrimaryHeight = 33, kSecondaryHeight = 24, kSinglePrimaryHeight = 23, kIdHeight = 19;
-    constexpr int kOverflowHeight = kSecondaryFont + 2;
-    if (width_ < 34 || height_ < 40)
+    const int kMargin = Scaled(4), kPadding = Scaled(8), kColumnGap = Scaled(14);
+    const int kPrimaryFont = Scaled(20), kSecondaryFont = Scaled(17), kProminentFont = Scaled(19);
+    const int kPrimaryScoreFont = Scaled(18);
+    const int kIdFont = Scaled(13), kPercentFont = Scaled(15), kSizeHeight = Scaled(13);
+    const int kPrimaryHeight = Scaled(33), kSecondaryHeight = Scaled(24),
+              kSinglePrimaryHeight = Scaled(23), kIdHeight = Scaled(19);
+    const int kOverflowHeight = kSecondaryFont + Scaled(2);
+    if (width_ < Scaled(34) || height_ < Scaled(40))
         return;
     auto& osd = service::ServiceRegistry::Instance().Get<service::IVideoFrameOSD>();
     std::vector<const StreamOverviewTextEl::TargetLabel*> sourceRows;
@@ -577,7 +629,7 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
         int advance = 0;
         for (char ch = '0'; ch <= '9'; ++ch)
             advance = std::max(advance, GetFineTextWidth(std::string(1, ch), font));
-        return std::max(1, advance - 2);
+        return std::max(Scaled(1), advance - Scaled(2));
     };
     const auto numberWidth = [&](const std::string& number, int font) {
         int width = 2;
@@ -587,15 +639,14 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
     };
     struct Row {
         std::string label, id, number;
-        int font{kSecondaryFont}, scoreFont{kSecondaryFont}, scoreWidth{0}, height{kSecondaryHeight},
-            idWidth{0};
+        int font{0}, scoreFont{0}, scoreWidth{0}, height{0}, idWidth{0};
         bool stacked{false}, omittedScore{false}, prominent{false};
     };
     std::vector<Row> rows;
     int contentWidth = 0, contentHeight = 0;
     // Preserve readable padding where possible; exceptionally narrow frames use a compact fallback.
-    const int padding          = std::min(kPadding, std::max(2, (width_ - 26) / 2));
-    const int maxContentWidth  = std::min(384, width_ - kMargin * 2) - padding * 2;
+    const int padding          = std::min(kPadding, std::max(Scaled(2), (width_ - Scaled(26)) / 2));
+    const int maxContentWidth  = std::min(Scaled(384), width_ - kMargin * 2) - padding * 2;
     const int maxContentHeight = height_ - kMargin * 2 - padding * 2;
     if (maxContentHeight < kOverflowHeight)
         return;
@@ -610,12 +661,13 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
         row.prominent           = &value == prominent;
         row.font                = std::min(i == 0 ? kPrimaryFont : attributeFont, maxContentWidth - 2);
         row.scoreFont           = i == 0 ? kPrimaryScoreFont : attributeFont;
-        row.height              = i == 0 ? (sourceRows.size() > 1 ? kPrimaryHeight : kSinglePrimaryHeight)
-                                         : (i + 1 == sourceRows.size() ? row.font + 2 : kSecondaryHeight);
+        row.height = i == 0 ? (sourceRows.size() > 1 ? kPrimaryHeight : kSinglePrimaryHeight)
+                            : (i + 1 == sourceRows.size() ? row.font + Scaled(2) : kSecondaryHeight);
         if (value.score)
             row.number = COSMO_FORMAT("{:.1f}", *value.score * 100.0F);
         if (!row.number.empty()) {
-            row.scoreWidth = numberWidth("100.0", row.scoreFont) + 3 + GetFineTextWidth("%", kPercentFont);
+            row.scoreWidth =
+                numberWidth("100.0", row.scoreFont) + Scaled(3) + GetFineTextWidth("%", kPercentFont);
             const int markerWidth = GetFineTextWidth("…", row.font);
             row.stacked           = row.scoreWidth + kColumnGap + markerWidth > maxContentWidth;
             if (row.stacked) {
@@ -623,9 +675,9 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
                 while (row.scoreWidth > maxContentWidth && row.scoreFont > kIdFont) {
                     --row.scoreFont;
                     row.scoreWidth =
-                        numberWidth("100.0", row.scoreFont) + 3 + GetFineTextWidth("%", kPercentFont);
+                        numberWidth("100.0", row.scoreFont) + Scaled(3) + GetFineTextWidth("%", kPercentFont);
                 }
-                row.height = std::max(row.font, kIdHeight) + row.scoreFont + 6;
+                row.height = std::max(row.font, kIdHeight) + row.scoreFont + Scaled(6);
                 if (row.scoreWidth > maxContentWidth) {
                     row.omittedScore = true;
                     row.scoreFont    = std::min(kSecondaryFont, maxContentWidth - 2);
@@ -635,13 +687,13 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
         }
         const int scoreSpace  = row.number.empty() || row.stacked ? 0 : row.scoreWidth + kColumnGap;
         const int labelBudget = std::max(0, maxContentWidth - scoreSpace);
-        row.idWidth           = row.id.empty() ? 0 : GetFineTextWidth(row.id, kIdFont) + 10;
+        row.idWidth           = row.id.empty() ? 0 : GetFineTextWidth(row.id, kIdFont) + Scaled(10);
         // Preserve the ID independently; a narrow layout never emits a partial numeric ID.
         if (row.idWidth > labelBudget) {
             row.id.clear();
             row.idWidth = 0;
         }
-        int idSpace = row.idWidth ? row.idWidth + 10 : 0;
+        int idSpace = row.idWidth ? row.idWidth + Scaled(10) : 0;
         row.label   = FitFineTextToWidth(row.label, row.font, std::max(0, labelBudget - idSpace));
         if (row.label.empty()) {
             idSpace = row.idWidth;
@@ -678,17 +730,19 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
     }
     if (rows.empty())
         return;
-    const int panelWidth  = std::min(maxContentWidth, std::max(150, contentWidth)) + padding * 2;
+    const int panelWidth  = std::min(maxContentWidth, std::max(Scaled(120), contentWidth)) + padding * 2;
     const int panelHeight = padding * 2 + contentHeight;
     const auto box        = text.targetBox.value_or(util::Box{text.pos.x, text.pos.y, 0, 0});
     // The approved composition puts the card alongside the face, with an unobstructed image above it.
-    const util::Box preferred{std::clamp(box.x + box.width + 13, kMargin, width_ - kMargin - panelWidth),
-                              std::clamp(box.y - 9, kMargin, height_ - kMargin - panelHeight), panelWidth,
+    const util::Box preferred{std::clamp(box.x + box.width + Scaled(13), kMargin,
+                                         width_ - kMargin - panelWidth),
+                              std::clamp(box.y - Scaled(9), kMargin, height_ - kMargin - panelHeight),
+                              panelWidth,
                               panelHeight};
     const auto panel = StabilizeTargetPanel(trackId, preferred, box, targetBoxes, occupiedLabels);
     occupiedLabels.push_back(panel);
-    osd.OSDDrawRoundedRect(panel, {33, 33, 45}, 209, 5);
-    osd.OSDDrawRoundedRectOutline(panel, {225, 224, 238}, 117, 5);
+    osd.OSDDrawRoundedRect(panel, {33, 33, 45}, 209, Scaled(5));
+    osd.OSDDrawRoundedRectOutline(panel, {225, 224, 238}, 117, Scaled(5));
     int rowY = panel.y + padding;
     for (size_t i = 0; i < rows.size(); ++i) {
         const auto& row        = rows[i];
@@ -699,23 +753,27 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
             osd.OSDDrawTextFine(panel.x + padding, rowY, row.label, ink, row.font);
         if (!row.id.empty()) {
             const int idX =
-                panel.x + padding + GetFineTextWidth(row.label, row.font) + (row.label.empty() ? 0 : 10);
-            osd.OSDDrawRoundedRectOutline({idX, rowY, row.idWidth, kIdHeight}, {222, 221, 236}, 117, 4);
-            osd.OSDDrawTextFine(idX + 5, rowY + 3, row.id, {228, 228, 237}, kIdFont);
+                panel.x + padding + GetFineTextWidth(row.label, row.font) +
+                (row.label.empty() ? 0 : Scaled(10));
+            osd.OSDDrawRoundedRectOutline({idX, rowY, row.idWidth, kIdHeight}, {222, 221, 236}, 117,
+                                          Scaled(4));
+            osd.OSDDrawTextFine(idX + Scaled(5), rowY + Scaled(3), row.id, {228, 228, 237}, kIdFont);
         }
         if (!row.number.empty()) {
-            const int numberY = rowY + (row.stacked ? std::max(row.font, kIdHeight) + 2 : i == 0 ? 1 : 0);
+            const int numberY =
+                rowY + (row.stacked ? std::max(row.font, kIdHeight) + Scaled(2) : i == 0 ? Scaled(1) : 0);
             const int right   = panel.x + panel.width - padding;
             if (row.omittedScore) {
                 osd.OSDDrawTextFine(right - row.scoreWidth, numberY, "…", ink, row.scoreFont);
             } else {
                 const int percentWidth = GetFineTextWidth("%", kPercentFont);
-                const int numberRight  = right - percentWidth - 3;
+                const int numberRight  = right - percentWidth - Scaled(3);
                 int cursor             = numberRight - numberWidth(row.number, row.scoreFont);
                 for (char ch : row.number) {
                     const std::string glyph(1, ch);
                     const int glyphWidth = GetFineTextWidth(glyph, row.scoreFont);
-                    const int advance = ch == '.' ? std::max(3, glyphWidth - 2) : digitAdvance(row.scoreFont);
+                    const int advance = ch == '.' ? std::max(Scaled(3), glyphWidth - Scaled(2))
+                                                  : digitAdvance(row.scoreFont);
                     osd.OSDDrawTextFine(cursor + (advance - glyphWidth) / 2, numberY, glyph, ink,
                                         row.scoreFont);
                     cursor += advance;
@@ -726,8 +784,9 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
         }
         if (i == 0 && rows.size() > 1 && !row.stacked)
             osd.OSDDrawRoundedRect(
-                {panel.x + padding, rowY + kPrimaryHeight - 5, panel.width - padding * 2, 1}, {184, 181, 212},
-                54, 0);
+                {panel.x + padding, rowY + kPrimaryHeight - Scaled(5), panel.width - padding * 2,
+                 std::max(1, Scaled(1))},
+                {184, 181, 212}, 54, 0);
         rowY += row.height;
     }
     if (dimensions) {
@@ -736,9 +795,10 @@ void StreamViewerOverview::DrawTargetPanel(const StreamOverviewText& text,
             caption = "…";
         const int captionWidth = GetFineTextWidth(caption, kSizeHeight);
         const int sizeX        = std::clamp(box.x, kMargin, width_ - kMargin - captionWidth);
-        const int sizeY = std::clamp(box.y + box.height + 6, kMargin, height_ - kMargin - kSizeHeight - 2);
-        const auto captionBox = PlaceTargetLabel({sizeX, sizeY, captionWidth, kSizeHeight + 2}, box, width_,
-                                                 height_, targetBoxes, occupiedLabels);
+        const int sizeY =
+            std::clamp(box.y + box.height + Scaled(6), kMargin, height_ - kMargin - kSizeHeight - Scaled(2));
+        const auto captionBox = PlaceTargetLabel({sizeX, sizeY, captionWidth, kSizeHeight + Scaled(2)}, box,
+                                                 width_, height_, targetBoxes, occupiedLabels);
         occupiedLabels.push_back(captionBox);
         osd.OSDDrawTextFine(captionBox.x, captionBox.y, caption, {226, 230, 239}, kSizeHeight);
     }
@@ -865,11 +925,12 @@ int StreamViewerOverview::GetTextWidth(const StreamOverviewTextEl& text) {
         return 0;
     StreamOverviewAttr attr;
     AttrToColor(text.attrPriority, attr);
+    const int fontSize = Scaled(attr.fontSize);
     auto& registry = service::ServiceRegistry::Instance();
     if (registry.Has<media::IOsdTextRenderer>()) {
         auto& renderer = registry.Get<media::IOsdTextRenderer>();
         if (renderer.IsReady()) {
-            const auto key   = std::to_string(attr.fontSize) + (text.hasBgColor ? ":b:" : ":n:") + text.text;
+            const auto key   = std::to_string(fontSize) + (text.hasBgColor ? ":b:" : ":n:") + text.text;
             const auto found = text_width_cache_.find(key);
             if (found != text_width_cache_.end())
                 return found->second;
@@ -878,9 +939,10 @@ int StreamViewerOverview::GetTextWidth(const StreamOverviewTextEl& text) {
 #else
             constexpr float kRenderScale = 1.0F;
 #endif
-            const auto bitmap = renderer.RenderStringWithOutline(text.text, attr.fontSize * kRenderScale);
+            const auto bitmap =
+                renderer.RenderStringWithOutline(text.text, static_cast<float>(fontSize) * kRenderScale);
             if (bitmap.width > 0) {
-                const int width                   = bitmap.width + (text.hasBgColor ? 8 : 0);
+                const int width                   = bitmap.width + (text.hasBgColor ? Scaled(8) : 0);
                 constexpr size_t kMaxCachedWidths = 256;
                 if (text_width_cache_.size() >= kMaxCachedWidths)
                     text_width_cache_.clear();
@@ -891,7 +953,11 @@ int StreamViewerOverview::GetTextWidth(const StreamOverviewTextEl& text) {
     }
     // Keep the prior estimate when the renderer has not been initialized.
     const int charCount = static_cast<int>(Utf8CharCount(text.text));
-    return attr.fontSize < 10 ? charCount * 11 : attr.fontSize / 10 * 11 * charCount;
+    return fontSize < 10 ? charCount * 11 : fontSize / 10 * 11 * charCount;
+}
+
+int StreamViewerOverview::Scaled(int value) const {
+    return std::max(1, static_cast<int>(std::lround(static_cast<float>(value) * osd_scale_)));
 }
 
 std::string StreamViewerOverview::FitTextToWidth(const StreamOverviewTextEl& text, int maxWidth) {

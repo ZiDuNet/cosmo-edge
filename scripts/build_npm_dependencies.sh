@@ -13,14 +13,24 @@ if [ ! -f "${web_workspace}/package-lock.json" ]; then
 fi
 
 cd "${web_workspace}"
+NPM_BIN="${COSMO_NPM:-npm}"
+NODE_BIN="${COSMO_NODE:-node}"
+if ! command -v "${NPM_BIN}" >/dev/null 2>&1; then
+    echo "ERROR: npm executable not found (${NPM_BIN}); set COSMO_NPM" >&2
+    exit 127
+fi
+if ! command -v "${NODE_BIN}" >/dev/null 2>&1; then
+    echo "ERROR: node executable not found (${NODE_BIN}); set COSMO_NODE" >&2
+    exit 127
+fi
 npm_ci_args=(ci --offline --include=dev --loglevel=error --no-audit --no-fund)
 
-if npm "${npm_ci_args[@]}" >/dev/null 2>&1; then
+if "${NPM_BIN}" "${npm_ci_args[@]}" >/dev/null 2>&1; then
     echo "npm dependencies installed from the persistent offline cache."
     exit 0
 fi
 
-package_url_output="$(node <<'NODE'
+package_url_output="$("${NODE_BIN}" <<'NODE'
 const lock = require('./package-lock.json');
 const urls = [];
 const incomplete = [];
@@ -50,7 +60,7 @@ package_count="${#package_urls[@]}"
 echo "npm cache is incomplete; fetching ${package_count} locked packages serially."
 
 for index in "${!package_urls[@]}"; do
-    npm --loglevel=error --no-audit --no-fund cache add "${package_urls[$index]}"
+    "${NPM_BIN}" --loglevel=error --no-audit --no-fund cache add "${package_urls[$index]}"
     completed=$((index + 1))
     if (( completed % 10 == 0 || completed == package_count )); then
         echo "npm cache ${completed}/${package_count}"
@@ -59,5 +69,5 @@ done
 
 # The online phase only populates the content-addressed cache. Installation is
 # always offline and still verifies every package against package-lock.json.
-npm "${npm_ci_args[@]}"
+"${NPM_BIN}" "${npm_ci_args[@]}"
 echo "npm dependencies installed from the newly populated offline cache."

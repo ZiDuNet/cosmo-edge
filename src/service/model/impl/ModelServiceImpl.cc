@@ -17,6 +17,7 @@
 #include <unordered_set>
 
 #include "service/model/impl/ModelConfigParser.h"
+#include "service/model/ModelFormat.h"
 #include "util/ArchiveListingValidator.h"
 #include "util/ErrorCode.h"
 #include "util/Exception.h"
@@ -255,8 +256,7 @@ cosmo::util::ErrorEnum ModelServiceImpl::CheckModelValid(std::string un_zip_file
     bool decoded_json = false;
 
     for (const auto& file : files) {
-        if (file.find(cosmo::util::kModelFileExt) != std::string::npos ||
-            file.find(".onnx") != std::string::npos || file.find(".rknn") != std::string::npos) {
+        if (IsModelPayload(FormatFromPath(file))) {
             found_model = true;
         }
         if (file.find(".json") != std::string::npos) {

@@ -14,6 +14,8 @@
 #include "util/JsonStructUtil.h"
 #include "util/MsgBaseTypes.h"
 #include "util/MsgDynamicElement.h"
+#include "util/dto/CameraMsgTypes.h"
+#include "util/dto/CameraRuntimeTypes.h"
 #include "util/dto/ClientMsgEvent.h"
 #include "util/dto/EventMsgTypes.h"
 #include "util/dto/ServerMsgTypes.h"
@@ -886,6 +888,92 @@ TEST_CASE("legacy JSON complex: nested struct round-trip", "[json][baseline]") {
         REQUIRE(restored.resData.areaList[0].targetList.size() == 1);
         CHECK(restored.resData.areaList[0].targetList[0].box.x == 10);
     }
+}
+
+TEST_CASE("Camera runtime status JSON keeps the four-stage chain", "[json][runtime]") {
+    cosmo::CameraRuntimeStatus original;
+    original.videoChannelId                = "camera-1";
+    original.channelName                   = "North gate";
+    original.groupId                       = "group-1";
+    original.groupName                     = "Perimeter";
+    original.decoder                       = "nvdec";
+    original.decoderBackend                = "ffmpeg-cuda";
+    original.width                         = 1920;
+    original.height                        = 1080;
+    original.codec                         = "h264";
+    original.sampledAtMs                   = 1730000000000;
+    original.overall                       = "attention";
+    original.access                        = {"online", "stream_online"};
+    original.decode                        = {"flowing", "frames_arriving"};
+    original.inference                     = {"degraded", "queue_backpressure"};
+    original.patrol                        = {"active", "recent_alarm"};
+    original.metrics.sourceFps             = 25.0;
+    original.metrics.lastFrameAgeMs        = 40;
+    original.metrics.inferenceFps          = 12.5;
+    original.metrics.queueDepth            = 3;
+    original.metrics.processFps            = 11.8;
+    original.metrics.discardFps            = 0.7;
+    original.metrics.averageNodeDurationMs = 82.4;
+    original.metrics.failedNodes           = 1;
+    original.tasks.push_back(
+        {"task-1", "person_count", "人员计数", "running", true, true, 12.5, 3, 11.8, 0.7, 82.4, 0});
+    original.lastAlarm = {"event-1", 1729999999000, "1", "person_count"};
+
+    const nlohmann::json doc = original;
+    CHECK(doc["access"]["state"] == "online");
+    CHECK(doc["decode"]["reason"] == "frames_arriving");
+    CHECK(doc["inference"]["state"] == "degraded");
+    CHECK(doc["patrol"]["state"] == "active");
+    CHECK(doc["metrics"]["queueDepth"] == 3);
+    CHECK(doc["tasks"].size() == 1);
+    CHECK(doc["lastAlarm"]["eventId"] == "event-1");
+
+    const auto restored = doc.get<cosmo::CameraRuntimeStatus>();
+    CHECK(restored.videoChannelId == original.videoChannelId);
+    CHECK(restored.access.state == "online");
+    CHECK(restored.decode.reason == "frames_arriving");
+    CHECK(restored.inference.state == "degraded");
+    CHECK(restored.metrics.queueDepth == 3);
+    REQUIRE(restored.tasks.size() == 1);
+    CHECK(restored.tasks[0].algorithmName == "人员计数");
+    CHECK(restored.lastAlarm.algorithmCode == "person_count");
+}
+
+TEST_CASE("Motion gate configuration stays opt-in and round-trips", "[json][camera][motion-gate]") {
+    cosmo::MsgCameraInfo original;
+    original.videoChannelId           = "camera-motion";
+    original.motionGateEnabled        = true;
+    original.motionGateMode           = "motion";
+    original.motionGateSensitivity    = 72;
+    original.motionGateMinAreaPercent = 0.35;
+    original.motionGateHeartbeatSec   = 20;
+    original.motionGateSampleInterval = 4;
+
+    const nlohmann::json doc = original;
+    CHECK(doc["motionGateEnabled"] == true);
+    CHECK(doc["motionGateMode"] == "motion");
+    CHECK(doc["motionGateSensitivity"] == 72);
+    CHECK(doc["motionGateMinAreaPercent"] == 0.35);
+    CHECK(doc["motionGateHeartbeatSec"] == 20);
+    CHECK(doc["motionGateSampleInterval"] == 4);
+
+    const auto restored = doc.get<cosmo::MsgCameraInfo>();
+    CHECK(restored.motionGateEnabled);
+    CHECK(restored.motionGateSpecified);
+    CHECK(restored.motionGateMode == "motion");
+    CHECK(restored.motionGateSensitivity == 72);
+    CHECK(restored.motionGateMinAreaPercent == 0.35);
+    CHECK(restored.motionGateHeartbeatSec == 20);
+    CHECK(restored.motionGateSampleInterval == 4);
+
+    const auto legacy = nlohmann::json{{"videoChannelId", "legacy-camera"}}.get<cosmo::MsgCameraInfo>();
+    CHECK_FALSE(legacy.motionGateEnabled);
+    CHECK_FALSE(legacy.motionGateSpecified);
+    CHECK(legacy.motionGateMode == "heartbeat");
+    CHECK(legacy.motionGateSensitivity == 60);
+    CHECK(legacy.motionGateMinAreaPercent == 0.15);
+    CHECK(legacy.motionGateHeartbeatSec == 15);
+    CHECK(legacy.motionGateSampleInterval == 3);
 }
 
 // ===========================================================================

@@ -7,6 +7,7 @@
 #include <filesystem>
 
 #include "flow/channel/AlgChannel.h"
+#include "media/RuntimeThroughputMetrics.h"
 #include "media/VideoFrame.h"
 #include "mem/IDeviceContext.h"
 #include "nn/core/inference_pipeline_metrics.h"
@@ -55,6 +56,7 @@ AlgChannelDecode::AlgChannelDecode(AlgChannel& channel_inst, const std::string& 
       util::Thread(channel_id + " Decode"),
       channel_inst_(channel_inst),
       channel_id_(channel_id),
+      motion_gate_(channel_id),
       duration_stat_(channel_id + " Decode"),
       dec_queue_(std::make_shared<AlgDataQueue<AlgDataPtr>>(channel_id + " Decode", 100)) {
     action_status_ = util::ErrorEnum::NotInit;
@@ -164,11 +166,18 @@ void AlgChannelDecode::PrepareDecoder(VideoPacketPtr& video_frame) {
     if (video_frame->codec_type == media::VideoCodecType::kMjpeg) {
         return;  // MJPEG frames are single JPEGs decoded via DecodeJpeg, not the VPU decoder.
     }
+    ApplyDecoderModeChange();
     // Lazily create decoder instance (allocate VPU VRAM only on first use).
     if (!decoder_) {
-        LOG_INFO("{} Creating video decoder on demand (deviceId={})", decoder_name_, device_id_);
+        std::string decoder_mode;
+        {
+            std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+            decoder_mode = decoder_mode_;
+        }
+        LOG_INFO("{} Creating video decoder on demand (deviceId={}, mode={})", decoder_name_, device_id_,
+                 decoder_mode);
         auto* media_handle = service::ServiceRegistry::Instance().Get<mem::IDeviceContext>().GetMediaHandle();
-        decoder_           = media::VideoDecoder::Create(static_cast<size_t>(device_id_), media_handle);
+        decoder_ = media::VideoDecoder::Create(static_cast<size_t>(device_id_), media_handle, decoder_mode);
     }
     const bool needs_resize = NeedsResize(video_frame);
     const int decoder_width = needs_resize ? media::kVideoDefaultWidth : static_cast<int>(video_frame->width);
@@ -200,6 +209,7 @@ void AlgChannelDecode::PrepareDecoder(VideoPacketPtr& video_frame) {
     if (stream_restarted || codec_reset_sign_) {
         if (decoder_->IsOpened()) {
             decoder_->Close();
+            SetDecoderBackend("");
             LOG_INFO("{} Decoder Reset Last stream:{} New Stream:{} SuccessCount:{} codecResetSign:{} ",
                      decoder_name_, stream_index_, video_frame->stream_idx, decode_count_, codec_reset_sign_);
         }
@@ -215,8 +225,88 @@ void AlgChannelDecode::PrepareDecoder(VideoPacketPtr& video_frame) {
                  stream_index_, video_frame->codec_type, video_frame->width, video_frame->height);
 
         decoder_->SetCodecType(video_frame->codec_type, decoder_width, decoder_height);
-        decoder_->Open();
+        const bool opened = decoder_->Open();
+        SetDecoderBackend(opened ? decoder_->GetBackendName() : "");
+        if (opened) {
+            LOG_INFO("{} decoder backend active: {}", decoder_name_, GetDecoderBackend());
+        } else {
+            std::string effective_mode;
+            {
+                std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+                effective_mode = decoder_mode_;
+            }
+            LOG_WARN("{} decoder open failed for mode '{}'", decoder_name_, effective_mode);
+        }
     }
+}
+
+void AlgChannelDecode::SetDecoderMode(const std::string& mode) {
+    bool valid            = true;
+    const auto normalized = media::NormalizeVideoDecoderMode(mode, &valid);
+    if (!valid) {
+        LOG_WARN("{} ignored invalid decoder mode '{}'", decoder_name_, mode);
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+        if (decoder_mode_ == normalized && !decoder_mode_dirty_) {
+            return;
+        }
+        decoder_mode_       = normalized;
+        decoder_mode_dirty_ = true;
+    }
+    LOG_INFO("{} decoder mode set to {}", decoder_name_, normalized);
+}
+
+std::string AlgChannelDecode::GetDecoderBackend() const {
+    std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+    return decoder_backend_;
+}
+
+void AlgChannelDecode::SetMotionGateConfig(const MotionGateConfig& config) {
+    motion_gate_.Configure(config);
+}
+
+MotionGateSnapshot AlgChannelDecode::GetMotionGateSnapshot() const {
+    return motion_gate_.Snapshot();
+}
+
+bool AlgChannelDecode::ShouldBypassMotionGate() const {
+    std::lock_guard<std::mutex> lock(mtx_);
+    return is_capturing_ || !viewer_queue_.empty();
+}
+
+void AlgChannelDecode::ApplyDecoderModeChange() {
+    {
+        std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+        if (!decoder_mode_dirty_) {
+            return;
+        }
+        decoder_mode_dirty_ = false;
+    }
+
+    if (decoder_) {
+        decoder_->Close();
+        decoder_.reset();
+    }
+    SetDecoderBackend("");
+    frame_info_.clear();
+    stream_index_               = -1;
+    frame_index_                = -1;
+    decode_count_               = 0;
+    decoder_stream_reuse_count_ = 0;
+    codec_reset_sign_           = false;
+    std::string decoder_mode;
+    {
+        std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+        decoder_mode = decoder_mode_;
+    }
+    LOG_INFO("{} decoder backend reset for mode {}", decoder_name_, decoder_mode);
+}
+
+void AlgChannelDecode::SetDecoderBackend(const std::string& backend) {
+    std::lock_guard<std::mutex> lock(decoder_state_mtx_);
+    decoder_backend_ = backend;
 }
 
 void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
@@ -296,6 +386,11 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
 
     if (!decoded_frame.HasFrame()) {
         duration_stat_.EndSample();
+        // An auto-mode decoder may have fallen back to another backend after a
+        // stream-time hardware failure; publish the backend that is now active.
+        if (decoder_) {
+            SetDecoderBackend(decoder_->GetBackendName());
+        }
         if (is_decode_ret) {
             frame_index_ = video_frame->index;
             // SendPacket succeeded but GetFrame returned no output (VPU internal buffering); not a failure.
@@ -314,6 +409,8 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
         return;
     }
 
+    media::RecordDecodedFrame();
+
     const auto decoded_frame_index = decoded_frame.GetFrameIndex();
     const auto frame_info          = FrameInfoGet(static_cast<int64_t>(decoded_frame_index));
     const bool matched_frame_info =
@@ -321,29 +418,19 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     const int64_t output_timestamp    = matched_frame_info ? frame_info.timestamp : util::GetMilliseconds();
     const int64_t output_stream_index = matched_frame_info ? frame_info.streamIndex : video_frame->stream_idx;
 
-    AlgFrameDistributionPlan task_plan;
-    const bool prepared_task_distribution = decoded_frame.IsDeferred();
-    if (prepared_task_distribution) {
-        task_plan = PrepareFrameDistribution(demux_data);
-    }
+    AlgFrameDistributionPlan task_plan = PrepareFrameDistribution(demux_data);
 
     media::NativeVideoBufferPtr native_inference_buffer;
     if (task_plan.SupportsNativeInference() && NativeInferenceBufferEnabled()) {
         native_inference_buffer = decoded_frame.ExportNativeBuffer();
     }
 
-    ViewerDistributionPlan viewer_plan;
-#ifdef COSMO_MEDIA_USE_ROCKCHIP_BACKEND
-    // Rockchip viewers move their existing FPS filter ahead of Copy-out. The
-    // callback also rejects a saturated preview queue before host allocation.
-    viewer_plan                                 = PrepareViewerDistribution();
-    constexpr bool prepared_viewer_distribution = true;
-#else
-    constexpr bool prepared_viewer_distribution = false;
-#endif
-
-    const bool host_frame_required = !decoded_frame.IsDeferred() || !task_plan.Empty() ||
-                                     !viewer_plan.empty() || NeedsHostFrame(output_stream_index);
+    // Resolve the sampling decision before materializing host pixels. This
+    // avoids GPU-to-host transfers and I420 copies for frames that neither a
+    // task nor a viewer/capture consumer will use.
+    const ViewerDistributionPlan viewer_plan = PrepareViewerDistribution();
+    const bool host_frame_required = task_plan.requires_host_frame || !viewer_plan.empty() ||
+                                     NeedsHostFrame(output_stream_index);
     if (!host_frame_required) {
         decoded_frame.Discard();
         duration_stat_.EndSample();
@@ -374,6 +461,15 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
     frame_index_ = video_frame->index;
     decode_count_++;
     consecutive_decode_failures_ = 0;  // Successful decode; reset consecutive failure counter.
+
+    if (motion_gate_.Enabled()) {
+        const auto gate =
+            motion_gate_.Evaluate(frame_data, util::GetMilliseconds(), ShouldBypassMotionGate());
+        if (!gate.pass) {
+            action_status_ = util::ErrorEnum::Success;
+            return;
+        }
+    }
 
     // Apply resize for super-resolution frames; otherwise use as-is.
     VideoFramePtr output_frame = frame_data;
@@ -406,20 +502,14 @@ void AlgChannelDecode::HandFrame(AlgDataPtr demux_data) {
         return;
     }
 
-    if constexpr (prepared_viewer_distribution) {
-        DistributePreparedViewer(viewer_plan, output_frame);
-    } else {
-        DistributeViewer(output_frame);
-    }
+    DistributePreparedViewer(viewer_plan, output_frame);
     DoCaptureImage(output_frame);
     CaptureJpeg(output_frame);
     const auto color_convert = [this, native_inference_buffer](AlgDataPtr frame, VideoFramePtr in_data) {
         return ColorConvert(frame, in_data, native_inference_buffer);
     };
-    if (prepared_task_distribution) {
+    if (!task_plan.Empty()) {
         DistributorPreparedFrame(task_plan, demux_data, output_frame, color_convert);
-    } else {
-        DistributorData(demux_data, output_frame, color_convert);
     }
 }
 
@@ -500,7 +590,15 @@ AlgDataPtr AlgChannelDecode::ColorConvert(AlgDataPtr demux_data, VideoFramePtr i
     } else
 #endif
     {
-        ai_frame = convert();
+        if (in_data->GetPixelFormat() == media::PixelFormat::PIXEL_I420) {
+            // Keep decoded I420 as the detector source and materialize packed BGR only when a
+            // downstream pixel consumer (classifier/OCR/snapshot) actually asks for it.
+            ai_frame = std::make_shared<media::VideoFrame>(
+                static_cast<int>(in_data->GetWidth()), static_cast<int>(in_data->GetHeight()),
+                media::PixelFormat::PIXEL_BGR8, in_data->GetFrameIndex(), in_data->GetTimestamp(), convert);
+        } else {
+            ai_frame = convert();
+        }
     }
     if ((!ai_frame) || (!ai_frame->Active())) {
         action_status_ = util::ErrorEnum::DecoderColorConvertFailed;
@@ -516,6 +614,9 @@ AlgDataPtr AlgChannelDecode::ColorConvert(AlgDataPtr demux_data, VideoFramePtr i
     data->chanDataOrig.fps          = demux_data->chanDataOrig.fps;
     data->dataType                  = AlgDataType::ChannelDataDec;
     data->chanDataDec.frame         = ai_frame;
+    if (in_data->GetPixelFormat() == media::PixelFormat::PIXEL_I420) {
+        data->chanDataDec.inference_frame = in_data;
+    }
     data->chanDataDec.native_buffer = std::move(native_buffer);
     data->channelId                 = channel_id_;
 
@@ -542,6 +643,7 @@ void AlgChannelDecode::run() {
     if (decoder_) {
         decoder_->Close();
         decoder_.reset();
+        SetDecoderBackend("");
     }
 #endif
 

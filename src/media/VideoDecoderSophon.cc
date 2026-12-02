@@ -7,6 +7,7 @@
 #include <thread>
 
 #include "media/PixelFormatUtils.h"
+#include "media/VideoDecoderCpu.h"
 #include "util/Log.h"
 #include "util/TimingConstants.h"
 #include "util/VideoInfo.h"
@@ -63,6 +64,15 @@ namespace media {
         capability.available      = type == VideoCodecType::kH264 || type == VideoCodecType::kH265;
         capability.detail =
             capability.available ? "Sophon VPU decoder supports the requested codec" : "unsupported codec";
+        VideoDecoderBackendCapability vpu;
+        vpu.mode      = "vpu";
+        vpu.backend   = "sophon-vpu";
+        vpu.hardware  = true;
+        vpu.available = capability.available;
+        vpu.detail    = capability.detail;
+        capability.backends.push_back(vpu);
+        const auto cpu = VideoDecoderCpu::ProbeCapability(type);
+        capability.backends.insert(capability.backends.end(), cpu.backends.begin(), cpu.backends.end());
         return capability;
     }
 
@@ -119,6 +129,7 @@ namespace media {
         wrong_resolution_errors_remaining_ = kWrongResolutionErrorBudget;
         stop_.store(false);
         opened_.store(true);
+        SetBackendName("sophon-vpu");
         LOG_INFO("{} VPU decoder opened", idx_name_);
         return true;
     }
@@ -146,6 +157,7 @@ namespace media {
         wrong_resolution_errors_remaining_ = 0;
 
         opened_.store(false);
+        SetBackendName("");
         LOG_INFO("{} VPU decoder closed", idx_name_);
         return true;
     }

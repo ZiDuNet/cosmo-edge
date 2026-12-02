@@ -91,12 +91,13 @@
           <template #label>
             <span style="display:inline-block;">
               {{ t('basePic.threshold') }}
-              <el-tooltip effect="dark" :content="t('basePic.thresholdRange', { n: 82 })" placement="top">
+              <el-tooltip effect="dark" :content="t('basePic.thresholdRange', { n: 88 })" placement="top">
                 <el-icon><QuestionFilled /></el-icon>
               </el-tooltip>
             </span>
           </template>
           <el-input v-model="faceFormData.threshold" class="form-content" size="small" autocomplete="off" @input="(e)=>handleInput(e, 'threshold')" />
+          <div class="form-hint">{{ t('basePic.faceThresholdHint') }}</div>
         </el-form-item>
       </el-form>
       <template #footer>
@@ -157,7 +158,7 @@ const formData = reactive({
 
 const faceFormData = reactive({
   name: '',
-  threshold: 82
+  threshold: 88
 })
 
 const faceFormRules = reactive({
@@ -266,7 +267,7 @@ function handleAdd() {
   }
   faceFormRef.value && faceFormRef.value.resetFields()
   faceFormData.name = ''
-  faceFormData.threshold = 82
+  faceFormData.threshold = 88
   faceDialogTitle.value = t('basePic.addFaceLib')
   isEditFaceLib.value = false
   faceDialogVisible.value = true
@@ -875,6 +876,13 @@ onMounted(() => {
   &:hover {
     transform: translateY(-1px);
   }
+}
+
+.form-hint {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--text-secondary, #909399);
 }
 
 @include library.refined-library;

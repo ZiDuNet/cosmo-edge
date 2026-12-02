@@ -148,6 +148,12 @@ namespace {
         for (const auto& entry : fs::recursive_directory_iterator(source)) {
             const auto target = destination / entry.path().lexically_relative(source);
             const auto status = entry.symlink_status();
+            const auto name   = entry.path().filename().string();
+            // Diagnostics must never leak credential material. The auth file
+            // contains password hashes and is intentionally excluded.
+            if (name == "auth.json" || name == ".user.ini") {
+                continue;
+            }
             if (fs::is_symlink(status)) {
                 ReserveEntry(0, budget);
                 fs::copy_symlink(entry.path(), target);

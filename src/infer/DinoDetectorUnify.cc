@@ -34,7 +34,8 @@ util::ErrorEnum DinoDetectorUnify::Init() {
         cosmo::nn::DefaultComponent::Options options;
         options.tokenizer_path = vocab_path_;
         detector_ =
-            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_, GetDeviceType());
+            std::make_unique<cosmo::nn::DefaultComponent>(options, cfg_path_, model_path_,
+                                                          GetDeviceType(cfg_path_));
     } catch (const std::exception& e) {
         LOG_ERRO("Init SDK Dino Detector Failed. CfgPath:{} ModelPath:{} VocabPath:{}, {}", cfg_path_,
                  model_path_, vocab_path_, e.what());

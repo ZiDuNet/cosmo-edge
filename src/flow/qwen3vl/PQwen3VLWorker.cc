@@ -208,6 +208,13 @@ bool PQwen3VLWorker::ModifyParam(const std::string& task_id, std::vector<MsgDyna
     for (auto& param : params) {
         AnalysisKey(param);
     }
+    std::string cloud_error;
+    if (!ApplyCloudModelConfig(GetAtomicCode(), open_ai_config_, CloudVlmPriority::kAlarmEnhancement,
+                               &cloud_error)) {
+        LOG_WARN("[{} {}] cloud model {} unavailable: {}", GetTaskId(), GetFlowActionId(),
+                 GetAtomicCode(), cloud_error);
+        return false;
+    }
     ApplyGenerationStyle();
     RebuildVisualJudgment();
     return true;
@@ -235,6 +242,13 @@ bool PQwen3VLWorker::SetParam(const std::string& task_id, std::vector<MsgDynamic
 
     for (auto& param : params) {
         AnalysisKey(param);
+    }
+    std::string cloud_error;
+    if (!ApplyCloudModelConfig(GetAtomicCode(), open_ai_config_, CloudVlmPriority::kAlarmEnhancement,
+                               &cloud_error)) {
+        LOG_WARN("[{} {}] cloud model {} unavailable: {}", GetTaskId(), GetFlowActionId(),
+                 GetAtomicCode(), cloud_error);
+        return false;
     }
     ApplyGenerationStyle();
     RebuildVisualJudgment();

@@ -23,6 +23,11 @@ using StreamViewerPtr = std::shared_ptr<StreamViewer>;
 
 namespace cosmo::service {
 
+// A demux channel attached to an on-demand preview can briefly report
+// DemuxStreamClosed before its first connection completes. Preview startup
+// must treat that state as transient rather than an immediate failure.
+[[nodiscard]] bool IsLiveStreamChannelStarting(cosmo::util::ErrorEnum state);
+
 class LiveStreamServiceImpl : public ILiveStreamService {
 public:
     LiveStreamServiceImpl();
@@ -53,6 +58,7 @@ private:
     int ViewerEncoderCountLocked() const;
     void CheckAliveTasks();
     void HeartBeatWatchdog();
+    void SweepOrphanedZlmProxies();
     std::vector<cosmo::StreamViewerPtr>::iterator FindViewer(const std::string& channelId,
                                                              const std::string& algCode);
 

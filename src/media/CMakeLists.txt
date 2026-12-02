@@ -36,6 +36,7 @@ set(MEDIA_COMMON_SRC
 set(MEDIA_SOPHON_SRC
     VideoDecoderCreateSophon.cc
     VideoDecoderSophon.cc        VideoDecoderSophon.h
+    VideoDecoderCpu.cc           VideoDecoderCpu.h
     VideoEncoderCreateSophon.cc
     VideoEncoderSophon.cc        VideoEncoderSophon.h
     VideoFrameCodec.cc
